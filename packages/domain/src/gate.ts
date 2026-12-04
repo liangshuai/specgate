@@ -59,7 +59,7 @@ export function computeGate(input: GateInput): GateStateDTO {
   const vagueRule = specRules.find((r) => vague.some((w) => r.text.includes(w)))
   const draftRule = specRules.find((r) => r.status !== 'agreed')
   add('rules_present', 'G0', '业务规则为空', specRules.length > 0, { tab: 'spec' })
-  add('rules_agreed', 'G0', draftRule ? `R${draftRule.no ?? '?'} 未达成共识` : '规则均已共识', specRules.length > 0 && !draftRule, { tab: 'spec', id: draftRule?.id })
+  add('rules_agreed', 'G0', draftRule ? `R${draftRule.no ?? '?'} 未达成共识` : specRules.length ? '规则均已共识' : '规则未达成共识', specRules.length > 0 && !draftRule, { tab: 'spec', id: draftRule?.id })
   add('no_vague_words', 'G0', vagueRule ? `R${vagueRule.no ?? '?'} 含模糊词` : '无模糊词', !vagueRule, { tab: 'spec', id: vagueRule?.id })
   add('questions_closed', 'G0', `待确认 ${s?.openQuestions ?? 0} 项`, (s?.openQuestions ?? 0) === 0, { tab: 'qs' })
   add('out_of_scope', 'G0', '缺少范围外声明', Boolean(s?.outOfScopeFilled), { tab: 'spec' })
