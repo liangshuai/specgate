@@ -5,7 +5,7 @@ import { WebSocketServer, type WebSocket } from 'ws'
 import * as Y from 'yjs'
 import { z } from 'zod'
 import { verifyJwt, type Env } from '@specgate/config'
-import { applyOps, initDoc, readArtifacts, summarize, toMarkdown, toMarkdownJSON } from '@specgate/collab-core'
+import { applyOps, artifactsFromSnapshot, initDoc, readArtifacts, restoreFromJSON, summarize, toMarkdown, toMarkdownJSON } from '@specgate/collab-core'
 import { ProposalOpZ, type ArtifactSummary } from '@specgate/shared'
 import type { DB } from '@specgate/db'
 import { DocManager } from './doc-manager.js'
@@ -84,6 +84,15 @@ export function createCollab(opts: CollabOptions) {
     const summary = d.settle()
     const json = readArtifacts(d.ydoc)
     return c.json({ state: Buffer.from(Y.encodeStateAsUpdate(d.ydoc)).toString('base64'), summary, markdown: toMarkdownJSON(json), artifacts: json })
+  })
+
+  app.post('/internal/docs/:docName/restore', async (c) => {
+    const docName = docNameZ.parse(c.req.param('docName'))
+    const body = z.object({ state: z.string(), origin: z.string() }).parse(await c.req.json())
+    const d = await docs.get(docName)
+    restoreFromJSON(d.ydoc, artifactsFromSnapshot(new Uint8Array(Buffer.from(body.state, 'base64'))), body.origin)
+    const summary = d.settle()
+    return c.json({ summary })
   })
 
   app.post('/internal/kick', async (c) => {

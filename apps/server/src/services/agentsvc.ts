@@ -1,10 +1,11 @@
 import { buildModels, runJob, Scheduler, type AgentHost, type AgentJob, type JobQueue, type RunResult, type Trigger } from '@specgate/agent'
-import { agentRuns, and, eq, messages, projects, proposals, desc } from '@specgate/db'
+import { agentRuns, and, eq, features, messages, projects, proposals, desc, requirements } from '@specgate/db'
 import type { AgentRunDTO, DomainEvent } from '@specgate/shared'
 import type { Deps } from '../deps.js'
 import { id, mustReq, reqChannel, toAgent, toMessages, toProposal, toReq } from './core.js'
 import { createProposal } from './proposal.js'
 import { agentById, insertMessage, messageEvent } from './message.js'
+import { getKbDoc, searchKb } from './kb.js'
 
 function runDTO(deps: Deps, r: typeof agentRuns.$inferSelect): AgentRunDTO {
   return { id: r.id, reqId: r.reqId, agentId: r.agentId, agentName: agentById(deps, r.agentId)?.name ?? '智能体', trigger: r.trigger, status: r.status, error: r.error, createdAt: r.createdAt }
@@ -31,6 +32,16 @@ export function makeHost(deps: Deps): AgentHost {
       return msg
     },
     emit: (e) => deps.bus.publish(e),
+    searchKb: async (pid, q) => searchKb(deps, pid, q).map(({ id, name, snippet }) => ({ id, name, snippet })),
+    readKbDoc: async (pid, docId, offset) => getKbDoc(deps, pid, docId).contentText.slice(offset, offset + 4000),
+    getFeature: async (fid) => {
+      const f = deps.db.select().from(features).where(eq(features.id, fid)).get()!
+      const reqs = deps.db.select({ n: requirements.number, t: requirements.title }).from(requirements).where(eq(requirements.featureId, fid)).all()
+      return { ...f, requirements: reqs.map((r) => `REQ-${r.n} ${r.t}`) }
+    },
+    saveSplitCandidates: async (runId, items) => {
+      deps.db.update(agentRuns).set({ output: { candidates: items } }).where(eq(agentRuns.id, runId)).run()
+    },
   }
 }
 
@@ -47,22 +58,25 @@ export function makeQueue(deps: Deps): JobQueue {
   )
   return {
     claim: () => {
-      const r = claimStmt.get(deps.clock()) as { id: string; project_id: string; req_id: string; agent_id: string; trigger: string; input: string } | undefined
+      const r = claimStmt.get(deps.clock()) as { id: string; project_id: string; req_id: string | null; agent_id: string; trigger: string; input: string } | undefined
       if (!r) return null
-      return { id: r.id, projectId: r.project_id, reqId: r.req_id, agentId: r.agent_id, trigger: r.trigger as Trigger, input: JSON.parse(r.input) }
+      return { id: r.id, projectId: r.project_id, reqId: r.req_id ?? '', agentId: r.agent_id, trigger: r.trigger as Trigger, input: JSON.parse(r.input) }
     },
     started: (job) => {
       const row = deps.db.select().from(agentRuns).where(eq(agentRuns.id, job.id)).get()!
-      deps.bus.publish({ type: 'agent.run.started', topic: `req:${job.reqId}`, run: runDTO(deps, row) })
+      deps.bus.publish({ type: 'agent.run.started', topic: job.reqId ? `req:${job.reqId}` : `project:${job.projectId}`, run: runDTO(deps, row) })
     },
     finish: (jobId, res: RunResult) => {
       deps.db
         .update(agentRuns)
-        .set({ status: res.status, error: res.error ?? null, usage: res.usage, output: { messageId: res.messageId, proposalIds: res.proposalIds }, finishedAt: deps.clock() })
+      const prev = deps.db.select().from(agentRuns).where(eq(agentRuns.id, jobId)).get()!
+      deps.db
+        .update(agentRuns)
+        .set({ status: res.status, error: res.error ?? null, usage: res.usage, output: { ...((prev.output as object | null) ?? {}), messageId: res.messageId, proposalIds: res.proposalIds }, finishedAt: deps.clock() })
         .where(eq(agentRuns.id, jobId))
         .run()
       const row = deps.db.select().from(agentRuns).where(eq(agentRuns.id, jobId)).get()!
-      const events: DomainEvent[] = [{ type: 'agent.run.finished', topic: `req:${row.reqId}`, run: runDTO(deps, row) }]
+      const events: DomainEvent[] = [{ type: 'agent.run.finished', topic: row.reqId ? `req:${row.reqId}` : `project:${row.projectId}`, run: runDTO(deps, row) }]
       if (res.status === 'failed' && row.reqId) {
         const ch = reqChannel(deps.db, row.reqId)
         const name = agentById(deps, row.agentId)?.name ?? '智能体'
@@ -89,15 +103,17 @@ export function startAgentRuntime(deps: Deps, opts: { intervalMs?: number } = {}
   deps.agentRuntime = {
     enqueue: (j) => {
       // 同一需求同一智能体已有排队任务：合并触发文本，不重复入队
-      const queued = deps.db.select().from(agentRuns).where(and(eq(agentRuns.reqId, j.reqId), eq(agentRuns.agentId, j.agentId), eq(agentRuns.status, 'queued'))).get()
+      const queued = j.reqId ? deps.db.select().from(agentRuns).where(and(eq(agentRuns.reqId, j.reqId), eq(agentRuns.agentId, j.agentId), eq(agentRuns.status, 'queued'))).get() : undefined
       if (queued) {
         const prev = queued.input as { text?: string }
         const next = j.input as { text?: string }
         deps.db.update(agentRuns).set({ input: { ...prev, ...next, text: [prev.text, next.text].filter(Boolean).join('\n') } }).where(eq(agentRuns.id, queued.id)).run()
-        return
+        return queued.id
       }
-      deps.db.insert(agentRuns).values({ id: id(), projectId: j.projectId, reqId: j.reqId, agentId: j.agentId, trigger: j.trigger, input: j.input, status: 'queued', createdAt: deps.clock() }).run()
+      const rid = id()
+      deps.db.insert(agentRuns).values({ id: rid, projectId: j.projectId, reqId: j.reqId, agentId: j.agentId, trigger: j.trigger, input: j.input, status: 'queued', createdAt: deps.clock() }).run()
       scheduler.tick()
+      return rid
     },
     cancel: (runId) => scheduler.cancel(runId),
   }

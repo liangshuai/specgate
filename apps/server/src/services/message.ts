@@ -63,7 +63,9 @@ export function postUserMessage(
 
   if (ch.reqId && deps.agentRuntime) {
     const quoteText = input.quotes.map((q) => `${q.label} ${q.text}`).join('\n')
-    const text = [input.body, quoteText && `引用：\n${quoteText}`].filter(Boolean).join('\n')
+    const atts = input.attachmentIds.length ? deps.db.select().from(attachments).where(inArray(attachments.id, input.attachmentIds)).all() : []
+    const attText = atts.map((a) => `【附件 ${a.name}】\n${(a.textContent ?? '（无法提取文本）').slice(0, 6000)}`).join('\n\n')
+    const text = [input.body, quoteText && `引用：\n${quoteText}`, attText].filter(Boolean).join('\n')
     const targets = mentionedAgents.length ? mentionedAgents : mentionedUsers.length ? [] : ags.filter((a) => a.roleKey === 'pm')
     for (const a of targets) deps.agentRuntime.enqueue({ projectId: ch.projectId, reqId: ch.reqId, agentId: a.id, trigger: 'mention', input: { messageId: msg.id, text, authorName: author.name } })
   } else if (!ch.reqId && mentionedAgents.length) {

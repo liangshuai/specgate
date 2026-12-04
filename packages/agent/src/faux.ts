@@ -1,6 +1,6 @@
 import { fauxAssistantMessage, fauxText, fauxToolCall, type AssistantMessage } from '@mariozechner/pi-ai'
 import type { AgentConfigDTO, ArtifactsJSON, ProposalOp, RequirementDTO } from '@specgate/shared'
-import type { AgentJob } from './host.js'
+import type { AgentJob, SplitCandidate } from './host.js'
 
 /**
  * 模拟模型（LLM_FAUX=1）：不调用真实模型，按规则生成“调用 propose_change → 文字回复”两步响应，
@@ -66,4 +66,26 @@ function planOps(job: AgentJob, agent: AgentConfigDTO, req: RequirementDTO, a: A
     return { artifact: 'tech', ops, rationale: '根据需求规格起草技术方案骨架', lead: '起草技术方案骨架。', reply: '已提交技术方案骨架（影响范围、AI 实现边界），接口契约需要结合仓库补充。' }
   }
   return null
+}
+
+/** 模拟模型的特性拆分：按范围里的顿号 / 逗号切分，每项一个需求 */
+export function fauxSplitPlan(feature: { name: string; goal: string; scope: string; requirements: string[] }): AssistantMessage[] {
+  const parts = feature.scope
+    .split(/[、，,；;\n]+/)
+    .map((x) => x.trim())
+    .filter((x) => x.length >= 2 && !/首版不做|规划/.test(x))
+  const base = parts.length ? parts : ['基础数据维护', '核心流程', '结果通知', '权限与审计']
+  const items: SplitCandidate[] = base
+    .slice(0, 6)
+    .map((p, i) => ({
+      title: p.includes(feature.name) ? p : `${feature.name}：${p}`,
+      description: `${feature.goal ? `为实现「${feature.goal}」，` : ''}完成${p}相关能力，可独立验收。`,
+      level: (i === 0 ? 'L2' : i % 3 === 2 ? 'L3' : 'L1') as SplitCandidate['level'],
+      priority: (i === 0 ? 'P0' : i < 3 ? 'P1' : 'P2') as SplitCandidate['priority'],
+    }))
+    .filter((it) => !feature.requirements.includes(it.title))
+  return [
+    fauxAssistantMessage([fauxText(`按特性范围拆成 ${items.length} 个可独立验收的需求。`), fauxToolCall('submit_split', { items })], { stopReason: 'toolUse' }),
+    fauxAssistantMessage(fauxText('已提交拆分结果。')),
+  ]
 }

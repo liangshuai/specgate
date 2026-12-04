@@ -1,5 +1,5 @@
-import { artifactSummaries, eq, and, isNull, gateStates, requirements, signoffs } from '@specgate/db'
-import { computeGate, transition } from '@specgate/domain'
+import { artifactSummaries, eq, and, isNull, gateStates, gateRules, requirements, signoffs } from '@specgate/db'
+import { computeGate, transition, type GateRuleMatrix } from '@specgate/domain'
 import type { ArtifactSummary, DomainEvent, SignoffKey } from '@specgate/shared'
 import type { Deps } from '../deps.js'
 import { mustReq, toReq } from './core.js'
@@ -35,7 +35,8 @@ export function recomputeGate(deps: Deps, reqId: string): DomainEvent[] {
   const summary = getSummary(deps, reqId)
   const signed: Partial<Record<SignoffKey, boolean>> = {}
   for (const s of validSignoffs(deps, reqId)) signed[s.artifact] = true
-  const g = computeGate({ reqId, level: req.level, summary, signed, now: deps.clock() })
+  const custom = deps.db.select().from(gateRules).where(eq(gateRules.projectId, req.projectId)).get()
+  const g = computeGate({ reqId, level: req.level, summary, signed, now: deps.clock(), ...(custom ? { rules: custom.matrix as GateRuleMatrix, vagueWords: custom.vagueWords } : {}) })
   deps.db
     .insert(gateStates)
     .values({ reqId, items: g.items, ready: g.ready, total: g.total, blocking: g.blocking, passed: g.passed, updatedAt: g.updatedAt })

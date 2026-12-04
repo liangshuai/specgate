@@ -47,6 +47,9 @@ export const baseEnvSchema = z.object({
   AGENT_CONCURRENCY: z.coerce.number().int().min(1).default(4),
   AGENT_MAX_TURNS: z.coerce.number().int().min(1).default(12),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+  IMPL_WEBHOOK_URL: z.string().optional(),
+  IMPL_CALLBACK_TOKEN: z.string().default('dev-impl-callback-token'),
+  PUBLIC_URL: z.string().default('http://localhost:5173'),
 })
 
 export type Env = z.infer<typeof baseEnvSchema>

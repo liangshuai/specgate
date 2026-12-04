@@ -271,3 +271,58 @@ export const auditLog = sqliteTable('audit_log', {
   data: text('data', { mode: 'json' }).$type<unknown>(),
   createdAt: ts('created_at'),
 })
+
+export const invites = sqliteTable('invites', {
+  id: text('id').primaryKey(),
+  projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  email: text('email').notNull(),
+  role: text('role', { enum: ['product', 'dev', 'test', 'biz', 'architect'] }).notNull(),
+  perm: text('perm', { enum: ['admin', 'member', 'readonly'] }).notNull(),
+  signoff: text('signoff', { enum: ['spec', 'tech', 'ac', 'ux'] }),
+  token: text('token').notNull().unique(),
+  invitedBy: text('invited_by').notNull(),
+  expiresAt: integer('expires_at').notNull(),
+  acceptedAt: integer('accepted_at'),
+  createdAt: ts('created_at'),
+})
+
+export const gateRules = sqliteTable('gate_rules', {
+  projectId: text('project_id').primaryKey().references(() => projects.id, { onDelete: 'cascade' }),
+  matrix: text('matrix', { mode: 'json' }).$type<Record<string, Record<string, 'required' | 'suggested' | 'none'>>>().notNull(),
+  vagueWords: text('vague_words', { mode: 'json' }).$type<string[]>().notNull(),
+  updatedAt: ts('updated_at'),
+})
+
+export const kbDocs = sqliteTable(
+  'kb_docs',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+    category: text('category').notNull(),
+    name: text('name').notNull(),
+    mime: text('mime').notNull(),
+    size: integer('size').notNull(),
+    path: text('path'),
+    contentText: text('content_text').notNull().default(''),
+    status: text('status', { enum: ['indexing', 'ready', 'failed'] }).notNull().default('ready'),
+    uploadedBy: text('uploaded_by').notNull(),
+    createdAt: ts('created_at'),
+  },
+  (t) => [index('kb_project').on(t.projectId)],
+)
+
+export const acceptanceEvidence = sqliteTable(
+  'acceptance_evidence',
+  {
+    id: text('id').primaryKey(),
+    reqId: text('req_id').notNull().references(() => requirements.id, { onDelete: 'cascade' }),
+    acId: text('ac_id'),
+    title: text('title').notNull(),
+    status: text('status', { enum: ['passed', 'failed', 'info'] }).notNull(),
+    summary: text('summary').notNull().default(''),
+    artifactUrl: text('artifact_url'),
+    reportedBy: text('reported_by').notNull(),
+    createdAt: ts('created_at'),
+  },
+  (t) => [index('evidence_req').on(t.reqId)],
+)

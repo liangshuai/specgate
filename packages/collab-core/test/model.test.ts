@@ -87,3 +87,17 @@ describe('collab-core', () => {
     expect(md).toContain('- **R1** 原文')
   })
 })
+
+describe('版本恢复', () => {
+  it('restoreFromJSON 按 id 恢复内容并保留编号', async () => {
+    const { artifactsFromSnapshot, restoreFromJSON } = await import('../src/index.js')
+    const d = fresh()
+    const { created } = applyOps(d, [{ op: 'add_rule', text: 'v1 规则' }, { op: 'add_question', text: 'Q?' }], 'p')
+    const snap = Y.encodeStateAsUpdate(d)
+    applyOps(d, [{ op: 'update_rule', ruleId: created.ruleIds[0]!, text: 'v2 规则', expectHash: shortHash('v1 规则') }, { op: 'add_rule', text: '新增' }], 'p2')
+    restoreFromJSON(d, artifactsFromSnapshot(snap), 'restore')
+    const a = readArtifacts(d)
+    expect(a.spec.rules.map((r) => [r.no, r.text])).toEqual([[1, 'v1 规则']])
+    expect(a.questions).toHaveLength(1)
+  })
+})

@@ -8,6 +8,7 @@ const TASK: Record<AgentJob['trigger'], (j: AgentJob) => string> = {
   mention: (j) => `${j.input.authorName ?? '成员'}在讨论中发了一条消息（见「触发消息」），请处理。`,
   proposal_accepted: () => '需求规格的规则刚被采纳更新。请检查验收标准，为没有覆盖的规则补充 AC，并修改受影响的 AC。',
   gate_handoff: () => '需求规格已就绪，请起草技术方案。',
+  feature_split: () => '请拆分特性。',
   manual: (j) => j.input.text ?? '请检查产物并给出建议。',
 }
 

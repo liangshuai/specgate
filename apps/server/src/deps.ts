@@ -17,7 +17,7 @@ export interface Deps {
   clock: () => number
   log: Logger
   /** 由 agent 服务在启动时填充 */
-  agentRuntime?: { enqueue: (j: { projectId: string; reqId: string; agentId: string; trigger: string; input: Record<string, unknown> }) => void; cancel: (runId: string) => boolean }
+  agentRuntime?: { enqueue: (j: { projectId: string; reqId: string | null; agentId: string; trigger: string; input: Record<string, unknown> }) => string | undefined; cancel: (runId: string) => boolean }
 }
 
 export const consoleLogger: Logger = {

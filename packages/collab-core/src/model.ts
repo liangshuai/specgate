@@ -484,3 +484,113 @@ export function previewOps(a: ArtifactsJSON, ops: ProposalOp[]): { label: string
     }
   })
 }
+
+/* ---------------- 版本恢复 ---------------- */
+
+/**
+ * 把当前文档改写成目标 JSON（来自历史快照）。按 id 做差异：删除多余条目、
+ * 用最小文本差异更新已有条目、补回缺失条目（保留原 id 与编号）。
+ * 不替换 Y.Doc 本身，在线客户端可以正常合并。
+ */
+export function restoreFromJSON(doc: Y.Doc, target: ArtifactsJSON, origin: string): void {
+  const sync = <T extends { id: string }>(
+    arr: Y.Array<Y.Map<unknown>>,
+    items: T[],
+    update: (m: Y.Map<unknown>, it: T) => void,
+    create: (it: T) => Y.Map<unknown>,
+  ) => {
+    const want = new Set(items.map((i) => i.id))
+    for (let i = arr.length - 1; i >= 0; i--) if (!want.has(arr.get(i).get('id') as string)) arr.delete(i, 1)
+    items.forEach((it, idx) => {
+      const cur = arr.toArray().findIndex((m) => m.get('id') === it.id)
+      if (cur >= 0) update(arr.get(cur), it)
+      else arr.insert(Math.min(idx, arr.length), [create(it)])
+    })
+  }
+  const withId = (m: Y.Map<unknown>, id: string, no: number | null) => {
+    m.set('id', id)
+    m.set('no', no)
+    return m
+  }
+  doc.transact(() => {
+    setTextDiff(background(doc), target.spec.background)
+    setTextDiff(outOfScope(doc), target.spec.outOfScope)
+    sync(
+      rules(doc),
+      target.spec.rules,
+      (m, r) => {
+        setTextDiff(m.get('text') as Y.Text, r.text)
+        m.set('status', r.status)
+      },
+      (r) => {
+        const m = withId(newRule(r.text, r.source), r.id, r.no)
+        m.set('status', r.status)
+        return m
+      },
+    )
+    sync(
+      techSections(doc),
+      target.tech.sections,
+      (m, s) => {
+        m.set('title', s.title)
+        setTextDiff(m.get('body') as Y.Text, s.body)
+      },
+      (s) => {
+        const m = newTechSection(s.key, s.title, s.body)
+        m.set('id', s.id)
+        return m
+      },
+    )
+    sync(
+      acList(doc),
+      target.ac,
+      (m, x) => {
+        setTextDiff(m.get('given') as Y.Text, x.given)
+        setTextDiff(m.get('when') as Y.Text, x.when)
+        setTextDiff(m.get('then') as Y.Text, x.then)
+        m.set('ruleIds', Y.Array.from(x.ruleIds))
+        m.set('method', x.method)
+        m.set('status', x.status)
+      },
+      (x) => {
+        const m = withId(newAc(x), x.id, x.no)
+        m.set('status', x.status)
+        return m
+      },
+    )
+    sync(
+      uxChecks(doc),
+      target.uxChecks,
+      (m, u) => setTextDiff(m.get('text') as Y.Text, u.text),
+      (u) => {
+        const m = newUx(u.text)
+        m.set('id', u.id)
+        return m
+      },
+    )
+    sync(
+      questions(doc),
+      target.questions,
+      (m, q) => {
+        setTextDiff(m.get('text') as Y.Text, q.text)
+        setTextDiff(m.get('conclusion') as Y.Text, q.conclusion)
+        m.set('status', q.status)
+      },
+      (q) => {
+        const m = withId(newQuestion(q.text, q.ruleIds), q.id, q.no)
+        m.set('status', q.status)
+        setTextDiff(m.get('conclusion') as Y.Text, q.conclusion)
+        return m
+      },
+    )
+  }, origin)
+}
+
+/** 从快照（Y.encodeStateAsUpdate 的结果）读取 JSON */
+export function artifactsFromSnapshot(state: Uint8Array): ArtifactsJSON {
+  const d = new Y.Doc()
+  Y.applyUpdate(d, state)
+  const a = readArtifacts(d)
+  d.destroy()
+  return a
+}

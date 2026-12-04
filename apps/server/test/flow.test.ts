@@ -14,6 +14,8 @@ import { attachGateway } from '../src/realtime/gateway.js'
 import { startAgentRuntime } from '../src/services/agentsvc.js'
 import { createProject } from '../src/services/project.js'
 import type { Deps } from '../src/deps.js'
+import { setImplementationAdapter, simulatedAdapter } from '../src/services/delivery.js'
+import { gateStates, requirements, eq } from '@specgate/db'
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 async function until<T>(fn: () => T | undefined | false | Promise<T | undefined | false>, ms = 8000): Promise<T> {
@@ -30,10 +32,11 @@ let base = ''
 let cookie = ''
 let pid = ''
 let wsEvents: DomainEvent[] = []
+let D: Deps
 const closers: (() => void)[] = []
 
-const api = async (path: string, body?: unknown, ck = cookie) => {
-  const res = await fetch(base + path, { method: body === undefined ? 'GET' : 'POST', headers: { 'content-type': 'application/json', cookie: ck }, body: body === undefined ? undefined : JSON.stringify(body) })
+const api = async (path: string, body?: unknown, ck = cookie, method?: string) => {
+  const res = await fetch(base + path, { method: method ?? (body === undefined ? 'GET' : 'POST'), headers: { 'content-type': 'application/json', cookie: ck }, body: body === undefined ? undefined : JSON.stringify(body) })
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const json: any = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text()
   return { status: res.status, json, res }
@@ -47,6 +50,8 @@ beforeAll(async () => {
   const collab = createCollab({ env: { ...env, SERVER_INTERNAL_URL: '' }, db, timings: { unloadMs: 60_000, flushMs: 10, summaryMs: 30 }, log: () => {}, notify: (docName, summary) => void fetch(`http://127.0.0.1:${serverPort}/internal/summary-changed`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer internal-token' }, body: JSON.stringify({ docName, summary }) }) })
   const cs = await collab.listen(0)
   const deps: Deps = { env, db, bus: new Bus(), collab: httpCollabClient(`http://127.0.0.1:${(cs.address() as AddressInfo).port}`, 'internal-token'), clock: Date.now, log: { info() {}, warn() {}, error: console.error } }
+  D = deps
+  setImplementationAdapter(simulatedAdapter(deps, 50))
   const sched = startAgentRuntime(deps, { intervalMs: 50 })
   const server: Server = createServer(getRequestListener(createApp(deps).fetch))
   const gw = attachGateway(server, deps)
@@ -164,5 +169,94 @@ describe('端到端：讨论 → 提案 → 采纳 → 文档 → 门禁', () =>
   it('协同票据：成员拿到可写票据', async () => {
     const t = await api(`/api/projects/${pid}/collab/ticket`, { reqNumber: 1 })
     expect(t.json.perm).toBe('write')
+  })
+})
+
+describe('成员、知识库、附件、拆分、版本、交付验收', () => {
+  it('邀请新成员 → 接受邀请自动登录并加入项目', async () => {
+    const inv = await api(`/api/projects/${pid}/invites`, { emails: ['new@example.com', 'wh@example.com'], role: 'dev', perm: 'member', signoff: 'tech' })
+    expect(inv.status).toBe(201)
+    expect(inv.json.invites).toHaveLength(1)
+    const token = inv.json.invites[0].token
+    const info = await api(`/api/auth/invite/${token}`, undefined, '')
+    expect(info.json).toMatchObject({ email: 'new@example.com', needsPassword: true })
+    expect((await api('/api/auth/accept-invite', { token, name: '叶杰', password: 'short' }, '')).status).toBe(400)
+    const ok = await api('/api/auth/accept-invite', { token, name: '叶杰', password: 'password123' }, '')
+    expect(ok.json.projectId).toBe(pid)
+    const ck = ok.res.headers.get('set-cookie')!.split(';')[0]!
+    expect((await api(`/api/projects/${pid}`, undefined, ck)).status).toBe(200)
+    expect((await api(`/api/auth/invite/${token}`, undefined, '')).status).toBe(404)
+    // 不能移除最后一位管理员
+    expect((await api(`/api/projects/${pid}/members/u1`, undefined, cookie, 'DELETE')).status).toBe(400)
+  })
+
+  it('知识库上传、全文检索（含短词）', async () => {
+    const fd = new FormData()
+    fd.append('category', '业务规范')
+    fd.append('file', new File(['# 招聘规范\n简历初筛需要在 24 小时内完成，评分阈值由招聘经理配置。'], '招聘规范.md', { type: 'text/markdown' }))
+    const up = await fetch(`${base}/api/projects/${pid}/kb`, { method: 'POST', headers: { cookie }, body: fd })
+    expect(up.status).toBe(201)
+    const r = await api(`/api/projects/${pid}/kb?q=${encodeURIComponent('评分阈值')}`)
+    expect(r.json.results[0].name).toBe('招聘规范.md')
+    expect(r.json.results[0].snippet).toContain('【评分阈值】')
+    const short = await api(`/api/projects/${pid}/kb?q=${encodeURIComponent('阈值')}`)
+    expect(short.json.results).toHaveLength(1)
+  })
+
+  it('讨论附件上传与下载', async () => {
+    const fd = new FormData()
+    fd.append('file', new File(['岗位JD：Java 后端'], 'jd.txt', { type: 'text/plain' }))
+    const up = await (await fetch(`${base}/api/projects/${pid}/uploads`, { method: 'POST', headers: { cookie }, body: fd })).json()
+    const m = await api(`/api/projects/${pid}/reqs/1/messages`, { body: '见附件', attachmentIds: [up.attachment.id] })
+    expect(m.status).toBe(201)
+    const dl = await fetch(`${base}/api/projects/${pid}/uploads/${up.attachment.id}`, { headers: { cookie } })
+    expect(await dl.text()).toBe('岗位JD：Java 后端')
+  })
+
+  it('特性 AI 拆分 → 选择候选创建需求', async () => {
+    const f = await api(`/api/projects/${pid}/features`, { name: '智能筛选', goal: '提升初筛效率', scope: '简历解析、岗位匹配评分、筛选结果导出' })
+    const fid = f.json.feature.id
+    const { runId } = (await api(`/api/projects/${pid}/features/${fid}/split`, {})).json
+    const res = await until(async () => {
+      const r = await api(`/api/projects/${pid}/features/${fid}/split/${runId}`)
+      return r.json.status === 'succeeded' && r.json
+    })
+    expect(res.candidates.length).toBe(3)
+    const ap = await api(`/api/projects/${pid}/features/${fid}/split/${runId}/apply`, { indexes: [0, 2] })
+    expect(ap.json.requirements.map((r: { featureId: string }) => r.featureId)).toEqual([fid, fid])
+  })
+
+  it('版本历史与回滚', async () => {
+    const vs = (await api(`/api/projects/${pid}/reqs/1/versions`)).json.versions
+    expect(vs.length).toBeGreaterThan(1)
+    const first = vs[vs.length - 1].versionNo
+    const v = await api(`/api/projects/${pid}/reqs/1/versions/${first}`)
+    expect(typeof v.json.markdown).toBe('string')
+    const rs = await api(`/api/projects/${pid}/reqs/1/versions/${first}/restore`, {})
+    expect(rs.json.versionNo).toBe(vs[0].versionNo + 1)
+    const after = (await api(`/api/projects/${pid}/reqs/1/versions`)).json.versions
+    expect(after[0].reason).toBe(`restore:v${first}`)
+  })
+
+  it('门禁未过不能交付；交付后模拟实现登记证据 → 验收打回写入偏差记录', async () => {
+    expect((await api(`/api/projects/${pid}/reqs/1/handoff`, {})).status).toBe(409)
+    const req = D.db.select().from(requirements).where(eq(requirements.number, 1)).get()!
+    D.db.update(requirements).set({ status: 'ready' }).where(eq(requirements.id, req.id)).run()
+    D.db.update(gateStates).set({ passed: true, blocking: 0 }).where(eq(gateStates.reqId, req.id)).run()
+    const h = await api(`/api/projects/${pid}/reqs/1/handoff`, {})
+    expect(h.json.requirement.status).toBe('implementing')
+    await until(async () => (await api(`/api/projects/${pid}/reqs/1`)).json.requirement.status === 'accepting')
+    const ev = (await api(`/api/projects/${pid}/reqs/1/evidence`)).json.evidence
+    expect(ev.some((e: { title: string }) => e.title === '质量门禁')).toBe(true)
+    expect((await api(`/api/projects/${pid}/reqs/1/acceptance`, { decision: 'reject' })).status).toBe(400)
+    const rj = await api(`/api/projects/${pid}/reqs/1/acceptance`, { decision: 'reject', reason: '评分结果没有展示扣分原因', cause: 'ac' })
+    expect(rj.json.requirement.status).toBe('implementing')
+    const kb = await api(`/api/projects/${pid}/kb?q=${encodeURIComponent('扣分原因')}`)
+    expect(kb.json.results[0].category).toBe('偏差记录')
+    await until(async () => (await api(`/api/projects/${pid}/reqs/1`)).json.requirement.status === 'accepting')
+    const ac = await api(`/api/projects/${pid}/reqs/1/acceptance`, { decision: 'accept' })
+    expect(ac.json.requirement.status).toBe('done')
+    // 回调接口需要令牌
+    expect((await api(`/hooks/impl/${req.id}/done`, {}, '')).status).toBe(401)
   })
 })

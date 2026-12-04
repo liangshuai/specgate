@@ -3,9 +3,9 @@ import { registerFauxProvider, type Model } from '@mariozechner/pi-ai'
 import { nanoid } from 'nanoid'
 import type { AgentHost, AgentJob } from './host.js'
 import { buildPrompt } from './context.js'
-import { fauxPlan } from './faux.js'
+import { fauxPlan, fauxSplitPlan } from './faux.js'
 import { systemPrompt } from './roles.js'
-import { toolsFor, type RunContext } from './tools.js'
+import { readKbDocTool, searchKbTool, submitSplitTool, toolsFor, type RunContext } from './tools.js'
 
 export interface RuntimeConfig {
   models: Map<string, Model<'openai-completions'>>
@@ -27,6 +27,7 @@ export interface RunResult {
 
 /** 执行单个智能体任务：每次新建一个 Agent，不跨任务保留对话历史 */
 export async function runJob(job: AgentJob, host: AgentHost, cfg: RuntimeConfig, signal?: AbortSignal): Promise<RunResult> {
+  if (job.trigger === 'feature_split') return runSplit(job, host, cfg, signal)
   const agentCfg = await host.getAgent(job.agentId)
   const req = await host.getRequirement(job.reqId)
   const [artifacts, msgs, pending] = await Promise.all([
@@ -34,7 +35,7 @@ export async function runJob(job: AgentJob, host: AgentHost, cfg: RuntimeConfig,
     host.listMessages(job.reqId, 30),
     host.listPendingProposals(job.reqId, job.agentId),
   ])
-  const ctx: RunContext = { host, agent: agentCfg, reqId: job.reqId, runId: job.id, proposalIds: [] }
+  const ctx: RunContext = { projectId: job.projectId, host, agent: agentCfg, reqId: job.reqId, runId: job.id, proposalIds: [] }
 
   let model: Model<string> = cfg.models.get(agentCfg.modelId) ?? cfg.models.get(cfg.defaultModel)!
   let unregister: (() => void) | null = null
@@ -90,6 +91,47 @@ export async function runJob(job: AgentJob, host: AgentHost, cfg: RuntimeConfig,
     return { status: 'succeeded', usage, messageId, proposalIds: ctx.proposalIds }
   } catch (e) {
     return { status: 'failed', error: e instanceof Error ? e.message : String(e), usage, messageId: null, proposalIds: ctx.proposalIds }
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
+    unregister?.()
+  }
+}
+
+/** 特性拆分：读取特性与知识库，调用 submit_split 提交候选需求 */
+async function runSplit(job: AgentJob, host: AgentHost, cfg: RuntimeConfig, signal?: AbortSignal): Promise<RunResult> {
+  const agentCfg = await host.getAgent(job.agentId)
+  const feature = await host.getFeature(job.input.featureId!)
+  const ctx: RunContext = { projectId: job.projectId, host, agent: agentCfg, reqId: '', runId: job.id, proposalIds: [] }
+  let model: Model<string> = cfg.models.get(agentCfg.modelId) ?? cfg.models.get(cfg.defaultModel)!
+  let unregister: (() => void) | null = null
+  if (cfg.faux) {
+    const reg = registerFauxProvider({ api: `faux-${job.id}`, provider: `faux-${job.id}`, tokensPerSecond: 400 })
+    reg.setResponses(fauxSplitPlan(feature))
+    model = reg.getModel()
+    unregister = reg.unregister
+  }
+  const agent = new Agent({
+    initialState: {
+      systemPrompt: `你是 SpecGate 项目「${await cfg.projectName(job.projectId)}」的产品经理智能体 ${agentCfg.name}。把特性拆分成可独立验收的需求：每条需求一句话标题、一段描述，粒度为智能体 1–3 天能完成，给出建议分级（L1 全自动 / L2 规约驱动 / L3 人工主导）和优先级。不要重复已有需求。可以先检索知识库，最后必须调用 submit_split。`,
+      model,
+      thinkingLevel: 'off',
+      tools: [searchKbTool(ctx), readKbDocTool(ctx), submitSplitTool(host, job.id)],
+    },
+    getApiKey: async () => cfg.apiKey,
+    toolExecution: 'sequential',
+    sessionId: job.id,
+  })
+  const usage = { input: 0, output: 0 }
+  const abort = () => agent.abort()
+  signal?.addEventListener('abort', abort)
+  const timer = setTimeout(abort, cfg.timeoutMs)
+  try {
+    await agent.prompt(`## 特性\n${feature.name}\n目标：${feature.goal || '（未填写）'}\n范围：${feature.scope || '（未填写）'}\n成功指标：${feature.metric || '（未填写）'}\n\n## 已有需求\n${feature.requirements.join('\n') || '（无）'}`)
+    if (agent.state.errorMessage) return { status: 'failed', error: agent.state.errorMessage, usage, messageId: null, proposalIds: [] }
+    return { status: 'succeeded', usage, messageId: null, proposalIds: [] }
+  } catch (e) {
+    return { status: 'failed', error: e instanceof Error ? e.message : String(e), usage, messageId: null, proposalIds: [] }
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener('abort', abort)

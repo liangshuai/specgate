@@ -4,6 +4,7 @@ import { opArtifact, ProposalOpSchema, ProposalOpZ, type AgentConfigDTO, type Ar
 import type { AgentHost } from './host.js'
 
 export interface RunContext {
+  projectId: string
   host: AgentHost
   agent: AgentConfigDTO
   reqId: string
@@ -77,6 +78,56 @@ export function proposeChangeTool(ctx: RunContext): AgentTool {
   }
 }
 
+export function searchKbTool(ctx: RunContext): AgentTool {
+  return {
+    name: 'search_kb',
+    label: '检索知识库',
+    description: '在项目知识库（会议纪要、规范、架构文档、偏差记录）中全文检索，返回文档 id、标题和片段。',
+    parameters: Type.Object({ query: Type.String({ description: '关键词，至少 2 个字' }) }),
+    execute: async (_id, p) => {
+      const hits = await ctx.host.searchKb(ctx.projectId, (p as { query: string }).query)
+      return text(hits.length ? hits.map((h) => `[${h.id}] ${h.name}：${h.snippet}`).join('\n') : '没有找到相关文档')
+    },
+  }
+}
+
+export function readKbDocTool(ctx: RunContext): AgentTool {
+  return {
+    name: 'read_kb_doc',
+    label: '读取知识库文档',
+    description: '分段读取知识库文档正文，每段 6000 字符。',
+    parameters: Type.Object({ docId: Type.String(), offset: Type.Optional(Type.Number({ minimum: 0 })) }),
+    execute: async (_id, p) => {
+      const q = p as { docId: string; offset?: number }
+      return text(await ctx.host.readKbDoc(ctx.projectId, q.docId, q.offset ?? 0))
+    },
+  }
+}
+
+export function submitSplitTool(host: AgentHost, runId: string): AgentTool {
+  return {
+    name: 'submit_split',
+    label: '提交拆分结果',
+    description: '提交特性拆分出的候选需求。每条需求可独立验收，粒度为智能体 1–3 天可完成。',
+    parameters: Type.Object({
+      items: Type.Array(
+        Type.Object({
+          title: Type.String(),
+          description: Type.String(),
+          level: Type.Union([Type.Literal('L1'), Type.Literal('L2'), Type.Literal('L3')]),
+          priority: Type.Union([Type.Literal('P0'), Type.Literal('P1'), Type.Literal('P2')]),
+        }),
+        { minItems: 1, maxItems: 12 },
+      ),
+    }),
+    execute: async (_id, p) => {
+      const items = (p as { items: import('./host.js').SplitCandidate[] }).items
+      await host.saveSplitCandidates(runId, items)
+      return { content: [{ type: 'text' as const, text: `已提交 ${items.length} 个候选需求` }], details: {}, terminate: true }
+    },
+  }
+}
+
 export function toolsFor(ctx: RunContext): AgentTool[] {
-  return [readArtifactsTool(ctx), readMessagesTool(ctx), proposeChangeTool(ctx)]
+  return [readArtifactsTool(ctx), readMessagesTool(ctx), searchKbTool(ctx), readKbDocTool(ctx), proposeChangeTool(ctx)]
 }

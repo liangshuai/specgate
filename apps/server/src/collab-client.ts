@@ -22,6 +22,7 @@ export interface CollabClient {
   exportJson(docName: string): Promise<ArtifactsJSON>
   snapshot(docName: string): Promise<SnapshotResponse>
   kick(userId: string, projectId: string): Promise<void>
+  restore(docName: string, state: string, origin: string): Promise<{ summary: ArtifactSummary }>
 }
 
 export function httpCollabClient(baseUrl: string, token: string): CollabClient {
@@ -47,6 +48,7 @@ export function httpCollabClient(baseUrl: string, token: string): CollabClient {
     apply: (d, ops, origin) => call(`/internal/docs/${d}/apply`, { ops, origin }, true),
     exportJson: (d) => call(`/internal/docs/${d}/export?format=json`),
     snapshot: (d) => call(`/internal/docs/${d}/snapshot`, {}),
+    restore: (d, state, origin) => call(`/internal/docs/${d}/restore`, { state, origin }),
     kick: async (userId, projectId) => {
       await call('/internal/kick', { userId, projectId }).catch(() => {})
     },
