@@ -89,8 +89,8 @@ describe('collab 服务', () => {
     const a = client(port, 'req:r3')
     await until(() => a.p.synced)
     const ops = [{ op: 'add_rule', text: '单个文件不超过 10 MB' }]
-    const r1 = await (await internal(port, '/internal/docs/req:r3/apply', { ops, origin: 'proposal:p1' })).json()
-    const r2 = await (await internal(port, '/internal/docs/req:r3/apply', { ops, origin: 'proposal:p1' })).json()
+    const r1 = (await (await internal(port, '/internal/docs/req:r3/apply', { ops, origin: 'proposal:p1' })).json()) as any as any
+    const r2 = (await (await internal(port, '/internal/docs/req:r3/apply', { ops, origin: 'proposal:p1' })).json()) as any as any
     expect(r1.ok).toBe(true)
     expect(r2.duplicate).toBe(true)
     await until(() => rules(a.doc).length === 1)
@@ -105,9 +105,9 @@ describe('collab 服务', () => {
     await internal(s1.port, '/internal/docs/req:r4/apply', { ops: [{ op: 'add_rule', text: '持久化规则' }], origin: 'proposal:x' })
     s1.stop() // close 会压缩并卸载
     const s2 = await start(db)
-    const json = await (await internal(s2.port, '/internal/docs/req:r4/export')).json()
+    const json = (await (await internal(s2.port, '/internal/docs/req:r4/export')).json()) as any as any
     expect(json.spec.rules[0].text).toBe('持久化规则')
-    const again = await (await internal(s2.port, '/internal/docs/req:r4/apply', { ops: [{ op: 'add_rule', text: '持久化规则' }], origin: 'proposal:x' })).json()
+    const again = (await (await internal(s2.port, '/internal/docs/req:r4/apply', { ops: [{ op: 'add_rule', text: '持久化规则' }], origin: 'proposal:x' })).json()) as any as any
     expect(again.duplicate).toBe(true)
   })
 

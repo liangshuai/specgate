@@ -1,0 +1,188 @@
+import { nanoid } from 'nanoid'
+import {
+  agents,
+  and,
+  attachments,
+  channels,
+  eq,
+  gateStates,
+  inArray,
+  projectMembers,
+  projects,
+  proposals,
+  requirements,
+  users,
+  type DB,
+} from '@specgate/db'
+import {
+  DomainError,
+  type AgentConfigDTO,
+  type GateStateDTO,
+  type MemberDTO,
+  type MessageDTO,
+  type ProjectDTO,
+  type ProposalDTO,
+  type RequirementDTO,
+} from '@specgate/shared'
+import type * as S from '@specgate/db'
+
+export const id = () => nanoid(12)
+
+export function toProject(p: typeof projects.$inferSelect): ProjectDTO {
+  return { id: p.id, name: p.name, description: p.description, color: p.color, abbr: p.abbr, createdAt: p.createdAt }
+}
+
+export function toAgent(a: typeof agents.$inferSelect): AgentConfigDTO {
+  return {
+    id: a.id,
+    projectId: a.projectId,
+    name: a.name,
+    role: a.role,
+    roleKey: a.roleKey,
+    color: a.color,
+    owns: a.owns,
+    modelId: a.modelId,
+    writeMode: a.writeMode,
+    skills: a.skills,
+    promptExtra: a.promptExtra,
+    escalationRules: a.escalationRules,
+    enabled: a.enabled,
+  }
+}
+
+export function toGate(g: typeof gateStates.$inferSelect | undefined): GateStateDTO | null {
+  if (!g) return null
+  return { reqId: g.reqId, items: g.items, ready: g.ready, total: g.total, blocking: g.blocking, passed: g.passed, updatedAt: g.updatedAt }
+}
+
+export function toReq(db: DB, r: typeof requirements.$inferSelect): RequirementDTO {
+  const ch = db.select({ id: channels.id }).from(channels).where(eq(channels.reqId, r.id)).get()
+  const g = db.select().from(gateStates).where(eq(gateStates.reqId, r.id)).get()
+  return {
+    id: r.id,
+    projectId: r.projectId,
+    number: r.number,
+    featureId: r.featureId,
+    title: r.title,
+    description: r.description,
+    priority: r.priority,
+    level: r.level,
+    status: r.status,
+    ownerId: r.ownerId,
+    iteration: r.iteration,
+    source: r.source,
+    docName: r.docName,
+    channelId: ch?.id ?? null,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+    gate: toGate(g),
+  }
+}
+
+export function toProposal(p: typeof proposals.$inferSelect): ProposalDTO {
+  return {
+    id: p.id,
+    reqId: p.reqId,
+    artifact: p.artifact,
+    agentId: p.agentId,
+    runId: p.runId,
+    ops: p.ops,
+    preview: p.preview,
+    rationale: p.rationale,
+    sources: p.sources,
+    baseVersionNo: p.baseVersionNo,
+    status: p.status,
+    decidedBy: p.decidedBy,
+    decidedAt: p.decidedAt,
+    createdAt: p.createdAt,
+  }
+}
+
+export function toMessages(db: DB, rows: (typeof S.messages.$inferSelect)[]): MessageDTO[] {
+  if (!rows.length) return []
+  const userIds = [...new Set(rows.filter((r) => r.authorKind === 'user' && r.authorId).map((r) => r.authorId!))]
+  const agentIds = [...new Set(rows.filter((r) => r.authorKind === 'agent' && r.authorId).map((r) => r.authorId!))]
+  const us = userIds.length ? db.select().from(users).where(inArray(users.id, userIds)).all() : []
+  const as = agentIds.length ? db.select().from(agents).where(inArray(agents.id, agentIds)).all() : []
+  const atts = db
+    .select()
+    .from(attachments)
+    .where(inArray(attachments.messageId, rows.map((r) => r.id)))
+    .all()
+  const chs = db
+    .select()
+    .from(channels)
+    .where(inArray(channels.id, [...new Set(rows.map((r) => r.channelId))]))
+    .all()
+  return rows.map((r) => ({
+    id: r.id,
+    channelId: r.channelId,
+    reqId: chs.find((c) => c.id === r.channelId)?.reqId ?? null,
+    authorKind: r.authorKind,
+    authorId: r.authorId,
+    authorName: r.authorKind === 'system' ? '系统' : r.authorKind === 'agent' ? (as.find((a) => a.id === r.authorId)?.name ?? '智能体') : (us.find((u) => u.id === r.authorId)?.name ?? '成员'),
+    body: r.body,
+    quotes: r.quotes,
+    refs: r.refs,
+    attachments: atts.filter((a) => a.messageId === r.id).map((a) => ({ id: a.id, name: a.name, size: a.size, mime: a.mime })),
+    proposalIds: r.proposalIds,
+    agentRunId: r.agentRunId,
+    createdAt: r.createdAt,
+  }))
+}
+
+export function listMembers(db: DB, projectId: string): MemberDTO[] {
+  return db
+    .select({ m: projectMembers, u: users })
+    .from(projectMembers)
+    .innerJoin(users, eq(users.id, projectMembers.userId))
+    .where(eq(projectMembers.projectId, projectId))
+    .all()
+    .map(({ m, u }) => ({ userId: u.id, name: u.name, initials: u.initials, email: u.email, role: m.role, perm: m.perm, signoff: m.signoff }))
+}
+
+export function getMember(db: DB, projectId: string, userId: string) {
+  return db
+    .select()
+    .from(projectMembers)
+    .where(and(eq(projectMembers.projectId, projectId), eq(projectMembers.userId, userId)))
+    .get()
+}
+
+export function mustReq(db: DB, reqId: string) {
+  const r = db.select().from(requirements).where(eq(requirements.id, reqId)).get()
+  if (!r) throw new DomainError('NOT_FOUND', '需求不存在')
+  return r
+}
+
+export function reqByNumber(db: DB, projectId: string, n: number) {
+  const r = db
+    .select()
+    .from(requirements)
+    .where(and(eq(requirements.projectId, projectId), eq(requirements.number, n)))
+    .get()
+  if (!r) throw new DomainError('NOT_FOUND', '需求不存在')
+  return r
+}
+
+export function reqChannel(db: DB, reqId: string) {
+  return db.select().from(channels).where(eq(channels.reqId, reqId)).get()
+}
+
+export function projectAgents(db: DB, projectId: string) {
+  return db.select().from(agents).where(eq(agents.projectId, projectId)).all()
+}
+
+/** 简单的按 key 串行化锁（同一需求的采纳、签核串行执行） */
+const locks = new Map<string, Promise<unknown>>()
+export async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = locks.get(key) ?? Promise.resolve()
+  const p = prev.then(fn, fn)
+  const tail = p.catch(() => {})
+  locks.set(key, tail)
+  try {
+    return await p
+  } finally {
+    if (locks.get(key) === tail) locks.delete(key)
+  }
+}
