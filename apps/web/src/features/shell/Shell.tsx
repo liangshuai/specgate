@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Navigate, NavLink, Outlet, useNavigate, useParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { Inbox, LayoutGrid, LogOut, Moon, Plus, Sun } from 'lucide-react'
+import { BookOpen, Inbox, LayoutGrid, LogOut, Moon, Plus, Settings, Sun, Users } from 'lucide-react'
 import { REQ_STATUS_LABEL, type DomainEvent, type MessageDTO, type ProposalDTO } from '@specgate/shared'
 import { Avatar, Button, cn, Field, Input, Modal, Spinner } from '@specgate/ui'
 import { api } from '../../lib/api'
@@ -160,6 +160,9 @@ function Rail({ pid }: { pid: string }) {
         <Plus size={14} />
       </button>
       <span className="flex-1" />
+      <NavLink to={`/p/${pid}/settings`} title="项目设置" className={({ isActive }) => cn('grid size-[34px] place-items-center rounded-[9px] text-tx2 hover:bg-side-hover hover:text-tx', isActive && 'bg-side-sel text-tx')}>
+        <Settings size={16} />
+      </NavLink>
       <button title="切换主题" onClick={() => { const t = dark ? 'light' : 'dark'; setTheme(t); applyTheme(t) }} className="grid size-[34px] place-items-center rounded-[9px] text-tx2 hover:bg-side-hover hover:text-tx">
         {dark ? <Sun size={16} /> : <Moon size={16} />}
       </button>
@@ -202,6 +205,12 @@ function Sidebar({ pid }: { pid: string }) {
       <NavLink to={`/p/${pid}/inbox`} className={on}>
         <Inbox size={15} />待我处理
         {(ps.data?.inbox ?? 0) > 0 && <span className="ml-auto rounded-lg bg-err px-1.5 text-[10.5px] font-semibold leading-4 text-white">{ps.data?.inbox}</span>}
+      </NavLink>
+      <NavLink to={`/p/${pid}/kb`} className={on}>
+        <BookOpen size={15} />知识库
+      </NavLink>
+      <NavLink to={`/p/${pid}/team`} className={on}>
+        <Users size={15} />团队与智能体
       </NavLink>
       <div className="px-2.5 pb-1 pt-3.5 text-[11.5px] font-medium text-tx3">进行中的需求</div>
       <div className="scroll min-h-0 overflow-y-auto">

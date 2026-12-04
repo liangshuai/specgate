@@ -24,6 +24,7 @@ export function buildPrompt(j: AgentJob, req: RequirementDTO, a: ArtifactsJSON, 
     `## 最近讨论\n${cut(history || '（暂无）', 8000)}`,
   ]
   if (j.input.text && j.trigger === 'mention') parts.push(`## 触发消息\n${cut(j.input.text, 6000)}`)
+  if (j.input.attachments) parts.push(`## 消息附件（已提取文本）\n${cut(j.input.attachments, 12000)}`)
   if (pending.length)
     parts.push(`## 你尚未被处理的提案（不要重复提交）\n${pending.map((p) => `- ${p.preview.map((x) => `${x.label}：${x.after ?? x.before ?? ''}`).join('；')}`).join('\n')}`)
   return parts.join('\n\n')

@@ -25,8 +25,8 @@ export function ChannelPage() {
         agents={proj.data.agents}
         quotes={[]}
         removeQuote={() => {}}
-        onSend={async (body) => {
-          const r = await api<{ message: MessageDTO }>(`/api/projects/${pid}/channels/${cid}/messages`, { body, quotes: [] })
+        onSend={async (body, attachmentIds) => {
+          const r = await api<{ message: MessageDTO }>(`/api/projects/${pid}/channels/${cid}/messages`, { body, quotes: [], attachmentIds })
           append(['chan', cid], r.message)
         }}
       />

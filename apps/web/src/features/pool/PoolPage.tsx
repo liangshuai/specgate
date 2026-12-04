@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, Plus, Search } from 'lucide-react'
+import { ChevronDown, Plus, Search, Sparkles } from 'lucide-react'
+import { FeatureDrawer } from './FeatureDrawer'
 import { REQ_STATUS_LABEL, type FeatureDTO, type Level, type Priority, type RequirementDTO } from '@specgate/shared'
 import { Avatar, Button, cn, Field, Input, Modal, Pill, Select, Textarea, type PillTone } from '@specgate/ui'
 import { api } from '../../lib/api'
@@ -31,6 +32,7 @@ export function PoolPage() {
   const [newReq, setNewReq] = useState<{ open: boolean; featureId: string | null }>({ open: false, featureId: null })
   const [newFeat, setNewFeat] = useState(false)
   const [starting, setStarting] = useState<RequirementDTO | null>(null)
+  const [featOpen, setFeatOpen] = useState<string | null>(null)
   const set = (k: string, v: string) => {
     const n = new URLSearchParams(sp)
     if (v && v !== 'all' && !(k === 'group' && v === 'feature')) n.set(k, v)
@@ -98,7 +100,7 @@ export function PoolPage() {
             </thead>
             <tbody>
               {groups.map((g) => (
-                <GroupRows key={g.key} g={g} pid={pid} closed={closed.has(g.key)} toggle={() => setClosed((s) => { const n = new Set(s); n.has(g.key) ? n.delete(g.key) : n.add(g.key); return n })} members={proj.data?.members ?? []} onStart={setStarting} onAdd={canWrite ? (fid) => setNewReq({ open: true, featureId: fid }) : undefined} />
+                <GroupRows key={g.key} g={g} pid={pid} closed={closed.has(g.key)} toggle={() => setClosed((s) => { const n = new Set(s); n.has(g.key) ? n.delete(g.key) : n.add(g.key); return n })} members={proj.data?.members ?? []} onStart={setStarting} onOpenFeature={setFeatOpen} onAdd={canWrite ? (fid) => setNewReq({ open: true, featureId: fid }) : undefined} />
               ))}
             </tbody>
           </table>
@@ -107,11 +109,12 @@ export function PoolPage() {
       <NewReqDialog pid={pid} features={features} state={newReq} onClose={() => setNewReq({ open: false, featureId: null })} />
       <NewFeatureDialog pid={pid} open={newFeat} onOpenChange={setNewFeat} />
       <StartDialog pid={pid} req={starting} onClose={() => setStarting(null)} />
+      <FeatureDrawer pid={pid} feature={features.find((f) => f.id === featOpen) ?? null} reqs={reqs} canWrite={canWrite} onClose={() => setFeatOpen(null)} />
     </div>
   )
 }
 
-function GroupRows({ g, pid, closed, toggle, members, onStart, onAdd }: {
+function GroupRows({ g, pid, closed, toggle, members, onStart, onAdd, onOpenFeature }: {
   g: { key: string; feature: FeatureDTO | null; title: string; rows: RequirementDTO[] }
   pid: string
   closed: boolean
@@ -119,6 +122,7 @@ function GroupRows({ g, pid, closed, toggle, members, onStart, onAdd }: {
   members: { userId: string; initials: string; name: string }[]
   onStart: (r: RequirementDTO) => void
   onAdd?: ((featureId: string | null) => void) | undefined
+  onOpenFeature: (fid: string) => void
 }) {
   const nav = useNavigate()
   return (
@@ -128,11 +132,12 @@ function GroupRows({ g, pid, closed, toggle, members, onStart, onAdd }: {
           <div className="flex items-center gap-2">
             <button onClick={toggle} className={cn('grid size-[18px] place-items-center rounded text-tx3 transition', closed && '-rotate-90')}><ChevronDown size={12} /></button>
             {g.feature && <span className="font-mono text-[11px] text-tx3">F{g.feature.number}</span>}
-            <span className="text-[13px] font-semibold">{g.title}</span>
+            {g.feature ? <button onClick={() => onOpenFeature(g.feature!.id)} className="text-[13px] font-semibold hover:underline">{g.title}</button> : <span className="text-[13px] font-semibold">{g.title}</span>}
             {g.feature && <span className="text-[11.5px] text-tx3">{g.feature.goal}</span>}
             <span className="text-[11.5px] text-tx3">· {g.rows.length} 个需求</span>
+            {g.feature && <Button variant="ghost" size="sm" className="ml-auto" onClick={() => onOpenFeature(g.feature!.id)}><Sparkles size={12} />详情与 AI 拆分</Button>}
             {onAdd && g.key !== 'none' && g.feature && (
-              <Button variant="ghost" size="sm" className="ml-auto" onClick={() => onAdd(g.feature!.id)}><Plus size={12} />需求</Button>
+              <Button variant="ghost" size="sm" onClick={() => onAdd(g.feature!.id)}><Plus size={12} />需求</Button>
             )}
           </div>
         </td>

@@ -106,7 +106,7 @@ export function adminRoutes(deps: Deps) {
   r.get('/gate-rules', (c) => c.json(settings.getGateRules(deps, pidOf(c))))
   r.put('/gate-rules', async (c) => {
     requirePerm(c, 'project.admin')
-    const Lv = z.record(z.string(), z.enum(['required', 'optional', 'off']))
+    const Lv = z.record(z.string(), z.enum(['required', 'suggested', 'none']))
     const body = z.object({ matrix: z.object({ L1: Lv, L2: Lv, L3: Lv }), vagueWords: z.array(z.string().min(1)).max(100) }).parse(await c.req.json())
     settings.saveGateRules(deps, pidOf(c), body as never)
     return c.json(settings.getGateRules(deps, pidOf(c)))

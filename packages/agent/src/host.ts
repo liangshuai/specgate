@@ -52,5 +52,5 @@ export interface AgentJob {
   reqId: string
   agentId: string
   trigger: Trigger
-  input: { messageId?: string; text?: string; authorName?: string; proposalId?: string; featureId?: string }
+  input: { messageId?: string; text?: string; attachments?: string; authorName?: string; proposalId?: string; featureId?: string }
 }

@@ -68,12 +68,5 @@ export function projectRoutes(deps: Deps) {
     return c.json({ requirement: req }, 201)
   })
 
-  r.patch('/:pid/members/:uid', async (c) => {
-    requirePerm(c, 'project.admin')
-    const body = (await c.req.json()) as { role?: 'product' | 'dev' | 'test' | 'biz' | 'architect'; perm?: 'admin' | 'member' | 'readonly'; signoff?: 'spec' | 'tech' | 'ac' | 'ux' | null }
-    deps.db.update(projectMembers).set(body).where(and(eq(projectMembers.projectId, c.req.param('pid')), eq(projectMembers.userId, c.req.param('uid')))).run()
-    return c.json({ members: listMembers(deps.db, c.req.param('pid')) })
-  })
-
   return r
 }

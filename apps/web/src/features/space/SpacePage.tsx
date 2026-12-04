@@ -11,6 +11,7 @@ import { useTopic } from '../../lib/realtime'
 import { useUI } from '../../stores/ui'
 import { ArtifactPane, type Tab } from './Artifacts'
 import { Composer, MessageList } from './Chat'
+import { AcceptanceView, DeliveryBar, HandoffButton, VersionsDialog } from './Delivery'
 
 export function SpacePage() {
   const { pid = '', num = '0' } = useParams()
@@ -36,6 +37,7 @@ export function SpacePage() {
   const [busyId, setBusyId] = useState<string | null>(null)
   const [view, setView] = useState<'split' | 'full' | 'chat'>('split')
   const [toastMsg, setToastMsg] = useState('')
+  const [history, setHistory] = useState(false)
   const toastTimer = useRef<number | undefined>(undefined)
   const toast = useCallback((s: string) => {
     setToastMsg(s)
@@ -50,6 +52,10 @@ export function SpacePage() {
     setQuotes([])
     setView('split')
   }, [num])
+  const delivered = ['implementing', 'accepting', 'done'].includes(detail.data?.requirement.status ?? '')
+  useEffect(() => {
+    if (detail.data?.requirement.status === 'accepting') setTab('accept')
+  }, [detail.data?.requirement.status])
 
   const me = proj.data?.me
   const members = proj.data?.members ?? []
@@ -102,8 +108,8 @@ export function SpacePage() {
     }
   }
 
-  const send = async (body: string) => {
-    const r = await api<{ message: MessageDTO }>(`/api/projects/${pid}/reqs/${n}/messages`, { body, quotes })
+  const send = async (body: string, attachmentIds: string[]) => {
+    const r = await api<{ message: MessageDTO }>(`/api/projects/${pid}/reqs/${n}/messages`, { body, quotes, attachmentIds })
     append(['msgs', req!.id], r.message)
     setQuotes([])
   }
@@ -198,8 +204,14 @@ export function SpacePage() {
           full={view === 'full'}
           onFull={() => setView(view === 'full' ? 'split' : 'full')}
           toast={toast}
+          showAccept={delivered}
+          topBar={delivered ? <DeliveryBar req={req} /> : undefined}
+          gateAction={req.status === 'ready' && req.gate?.passed && signable.includes('spec') ? <HandoffButton pid={pid} n={n} toast={toast} /> : undefined}
+          acceptance={<AcceptanceView pid={pid} n={n} req={req} a={artifacts} canDecide={signable.includes('spec')} toast={toast} />}
+          onHistory={() => setHistory(true)}
         />
       )}
+      <VersionsDialog pid={pid} n={n} open={history} onOpenChange={setHistory} canRestore={!delivered && me?.perm !== 'readonly'} toast={toast} />
       <div className={cn('pointer-events-none fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg bg-inv px-3.5 py-1.5 text-[12.5px] text-invtx transition', toastMsg ? 'opacity-100' : 'translate-y-3 opacity-0')}>{toastMsg}</div>
     </div>
   )

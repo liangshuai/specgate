@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type * as Y from 'yjs'
 import type { WebsocketProvider } from 'y-websocket'
-import { Copy, Maximize2, MessageSquareQuote, Plus, Trash2 } from 'lucide-react'
+import { Copy, History, Maximize2, MessageSquareQuote, Plus, Trash2 } from 'lucide-react'
 import {
   acList,
   background,
@@ -21,7 +21,7 @@ import type { ArtifactsJSON, GateStateDTO, TechKey } from '@specgate/shared'
 import { Button, cn, IconButton, Pill } from '@specgate/ui'
 import { YTextField } from './YTextField'
 
-export type Tab = 'spec' | 'tech' | 'ac' | 'qs'
+export type Tab = 'spec' | 'tech' | 'ac' | 'qs' | 'accept'
 
 const findText = (arr: Y.Array<Y.Map<unknown>>, id: string, key: string) => arr.toArray().find((m) => m.get('id') === id)?.get(key) as Y.Text | undefined
 const removeById = (arr: Y.Array<Y.Map<unknown>>, id: string) => {
@@ -43,7 +43,7 @@ async function copyText(s: string) {
   }
 }
 
-export function GateBar({ gate, onTarget }: { gate: GateStateDTO | null | undefined; onTarget: (tab: Tab, id?: string) => void }) {
+export function GateBar({ gate, onTarget, action }: { gate: GateStateDTO | null | undefined; onTarget: (tab: Tab, id?: string) => void; action?: React.ReactNode }) {
   if (!gate) return null
   const pct = gate.total ? gate.ready / gate.total : 0
   const blocking = gate.items.filter((i) => i.requirement === 'required' && !i.passed)
@@ -64,6 +64,7 @@ export function GateBar({ gate, onTarget }: { gate: GateStateDTO | null | undefi
           </button>
         ))}
         {blocking.length > 5 && <span className="text-[11.5px] text-tx3">+{blocking.length - 5}</span>}
+        {action}
       </div>
     </div>
   )
@@ -285,14 +286,19 @@ export function ArtifactPane(props: PaneProps & {
   onFull: () => void
   full: boolean
   toast: (s: string) => void
+  gateAction?: React.ReactNode
+  topBar?: React.ReactNode
+  acceptance: React.ReactNode
+  showAccept: boolean
+  onHistory: () => void
 }) {
   const { a, tab, setTab } = props
   const openQ = a.questions.filter((q) => q.status === 'open').length
   const covered = new Set(a.ac.flatMap((x) => x.ruleIds))
   const missingAc = a.spec.rules.filter((r) => !covered.has(r.id)).length
-  const tabs: [Tab, string, number?][] = [['spec', '需求规格'], ['tech', '技术方案'], ['ac', '验收标准', missingAc], ['qs', '待确认', openQ]]
-  const artifactKey = tab === 'qs' ? 'questions' : tab
-  const signKey = tab === 'qs' ? null : tab
+  const tabs: [Tab, string, number?][] = [['spec', '需求规格'], ['tech', '技术方案'], ['ac', '验收标准', missingAc], ['qs', '待确认', openQ], ...(props.showAccept ? [['accept', '验收'] as [Tab, string]] : [])]
+  const artifactKey = tab === 'qs' ? 'questions' : tab === 'accept' ? 'ac' : tab
+  const signKey = tab === 'qs' || tab === 'accept' ? null : tab
   const signedItem = props.gate?.items.find((i) => i.key === `${signKey}_signed`)
   const docRef = useRef<HTMLDivElement>(null)
   const [sel, setSel] = useState<{ x: number; y: number; text: string; label: string } | null>(null)
@@ -336,9 +342,10 @@ export function ArtifactPane(props: PaneProps & {
         <span className={cn('mr-1.5 flex items-center gap-1 text-[11.5px]', props.synced ? 'text-tx3' : 'text-warn')} title="协同连接状态">
           <span className={cn('size-1.5 rounded-full', props.synced ? 'bg-ok' : 'bg-warn')} />{props.synced ? (props.readOnly ? '只读' : '已同步') : '连接中'}
         </span>
+        <IconButton title="版本历史" onClick={props.onHistory}><History size={15} /></IconButton>
         <IconButton title={props.full ? '退出全屏' : '全屏'} active={props.full} onClick={props.onFull}><Maximize2 size={15} /></IconButton>
       </header>
-      <GateBar gate={props.gate} onTarget={props.onTarget} />
+      {props.topBar ?? <GateBar gate={props.gate} onTarget={props.onTarget} action={props.gateAction} />}
       <div ref={docRef} onMouseUp={onMouseUp} onSelect={onSelectTextarea} onMouseDown={() => setSel(null)} className="scroll relative min-h-0 flex-1 overflow-y-auto px-[22px] pb-10 pt-1">
         {sel && (
           <button onMouseDown={(e) => e.preventDefault()} onClick={() => { props.onQuote(sel.label, sel.text); setSel(null) }} className="absolute z-30 inline-flex h-[26px] items-center gap-1 rounded-[7px] bg-inv px-2.5 text-[12px] text-invtx shadow-pop" style={{ left: Math.max(8, sel.x), top: sel.y }}>
@@ -353,13 +360,14 @@ export function ArtifactPane(props: PaneProps & {
           ) : props.signable.includes(signKey) ? (
             <Button size="sm" onClick={() => props.onSign(signKey)}>签核当前版本</Button>
           ) : null)}
-          <Button size="sm" onClick={async () => { await copyText(toMarkdownJSON(a, artifactKey)); props.toast('已复制为 Markdown') }}><Copy size={12} />复制 Markdown</Button>
+          {tab !== 'accept' && <Button size="sm" onClick={async () => { await copyText(toMarkdownJSON(a, artifactKey)); props.toast('已复制为 Markdown') }}><Copy size={12} />复制 Markdown</Button>}
         </div>
-        <div className="mb-0.5 mt-2 text-[20px] font-bold tracking-tight">{tab === 'spec' ? a.title : { tech: '技术方案', ac: '验收标准', qs: '待确认' }[tab]}</div>
+        <div className="mb-0.5 mt-2 text-[20px] font-bold tracking-tight">{tab === 'spec' ? a.title : { tech: '技术方案', ac: '验收标准', qs: '待确认', accept: '验收证据' }[tab]}</div>
         {tab === 'spec' && <SpecView {...props} />}
         {tab === 'tech' && <TechView {...props} />}
         {tab === 'ac' && <AcView {...props} />}
         {tab === 'qs' && <QuestionsView {...props} />}
+        {tab === 'accept' && props.acceptance}
       </div>
     </div>
   )

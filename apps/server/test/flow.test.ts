@@ -206,7 +206,7 @@ describe('成员、知识库、附件、拆分、版本、交付验收', () => {
   it('讨论附件上传与下载', async () => {
     const fd = new FormData()
     fd.append('file', new File(['岗位JD：Java 后端'], 'jd.txt', { type: 'text/plain' }))
-    const up = await (await fetch(`${base}/api/projects/${pid}/uploads`, { method: 'POST', headers: { cookie }, body: fd })).json()
+    const up: any = await (await fetch(`${base}/api/projects/${pid}/uploads`, { method: "POST", headers: { cookie }, body: fd })).json()
     const m = await api(`/api/projects/${pid}/reqs/1/messages`, { body: '见附件', attachmentIds: [up.attachment.id] })
     expect(m.status).toBe(201)
     const dl = await fetch(`${base}/api/projects/${pid}/uploads/${up.attachment.id}`, { headers: { cookie } })

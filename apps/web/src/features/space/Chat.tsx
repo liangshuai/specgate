@@ -1,8 +1,29 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { AtSign, Check, Pencil, Send, X } from 'lucide-react'
+import { AtSign, Check, FileText, Paperclip, Pencil, Send, X } from 'lucide-react'
+import { useParams } from 'react-router'
+import type { AttachmentDTO } from '@specgate/shared'
 import type { AgentConfigDTO, MemberDTO, MessageDTO, ProposalDTO, QuoteRef } from '@specgate/shared'
-import { Avatar, BotAvatar, Button, cn, Pill } from '@specgate/ui'
+import { Avatar, BotAvatar, Button, cn, Pill, Spinner } from '@specgate/ui'
 import { useStreams } from '../../stores/ui'
+
+const fmtSize = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`)
+
+function AttachmentChip({ a, onRemove }: { a: AttachmentDTO; onRemove?: () => void }) {
+  const { pid = '' } = useParams()
+  const inner = (
+    <>
+      <FileText size={13} className="shrink-0 text-tx3" />
+      <span className="max-w-[200px] truncate">{a.name}</span>
+      <span className="text-[11px] text-tx3">{fmtSize(a.size)}</span>
+    </>
+  )
+  const cls = 'inline-flex items-center gap-1.5 rounded-lg border border-line bg-panel px-2 py-1 text-[12px] text-tx2'
+  return onRemove ? (
+    <span className={cls}>{inner}<button onClick={onRemove} className="text-tx3 hover:text-tx">×</button></span>
+  ) : (
+    <a href={`/api/projects/${pid}/uploads/${a.id}`} className={cn(cls, 'hover:border-tx3 hover:text-tx')} download>{inner}</a>
+  )
+}
 
 const time = (t: number) => {
   const d = new Date(t)
@@ -125,6 +146,7 @@ export function MessageList({ messages, reqId, members, agents, proposals, canDe
                 </div>
               )}
               {m.body && <div className="whitespace-pre-wrap break-words text-[13.5px] leading-[1.7] text-tx/90"><RichText text={m.body} names={names} onRef={onRef} /></div>}
+              {m.attachments.length > 0 && <div className="mt-1 flex flex-wrap gap-1.5">{m.attachments.map((a) => <AttachmentChip key={a.id} a={a} />)}</div>}
               {m.proposalIds.map((pid) => {
                 const p = proposals.find((x) => x.id === pid)
                 return p ? <ProposalCard key={pid} p={p} canDecide={canDecide(p)} busy={busyId === pid} onAccept={() => onAccept(pid)} onReject={() => onReject(pid)} /> : null
@@ -153,7 +175,7 @@ export function MessageList({ messages, reqId, members, agents, proposals, canDe
 }
 
 export function Composer({ onSend, quotes, removeQuote, agents, disabled }: {
-  onSend: (body: string) => Promise<void>
+  onSend: (body: string, attachmentIds: string[]) => Promise<void>
   quotes: QuoteRef[]
   removeQuote: (i: number) => void
   agents: AgentConfigDTO[]
@@ -162,7 +184,33 @@ export function Composer({ onSend, quotes, removeQuote, agents, disabled }: {
   const [text, setText] = useState('')
   const [focus, setFocus] = useState(false)
   const [sending, setSending] = useState(false)
+  const [files, setFiles] = useState<AttachmentDTO[]>([])
+  const [uploading, setUploading] = useState(0)
+  const [upErr, setUpErr] = useState('')
+  const fileIn = useRef<HTMLInputElement>(null)
+  const { pid = '' } = useParams()
   const ta = useRef<HTMLTextAreaElement>(null)
+  const upload = async (list: FileList | File[]) => {
+    setUpErr('')
+    for (const f of list) {
+      if (f.size > 20 * 1024 * 1024) {
+        setUpErr(`${f.name} 超过 20 MB`)
+        continue
+      }
+      setUploading((n) => n + 1)
+      try {
+        const fd = new FormData()
+        fd.append('file', f)
+        const res = await fetch(`/api/projects/${pid}/uploads`, { method: 'POST', body: fd, credentials: 'include' })
+        const j = await res.json()
+        if (!res.ok) setUpErr(j.error?.message ?? '上传失败')
+        else setFiles((x) => [...x, j.attachment])
+      } finally {
+        setUploading((n) => n - 1)
+      }
+    }
+    if (fileIn.current) fileIn.current.value = ''
+  }
   const composing = useRef(false)
   useLayoutEffect(() => {
     const el = ta.current
@@ -173,21 +221,33 @@ export function Composer({ onSend, quotes, removeQuote, agents, disabled }: {
   useEffect(() => {
     if (quotes.length) ta.current?.focus()
   }, [quotes.length])
-  const can = (text.trim() || quotes.length) && !sending && !disabled
+  const can = (text.trim() || quotes.length || files.length) && !sending && !disabled && !uploading
   const send = async () => {
     if (!can) return
     setSending(true)
     try {
-      await onSend(text.trim())
+      await onSend(text.trim(), files.map((f) => f.id))
       setText('')
+      setFiles([])
     } finally {
       setSending(false)
       ta.current?.focus()
     }
   }
-  const expanded = focus || text || quotes.length
+  const expanded = focus || text || quotes.length || files.length
   return (
-    <div className={cn('mx-4 mb-3.5 mt-1 shrink-0 rounded-xl border border-line bg-panel transition', expanded && 'border-tx3 shadow-[0_2px_10px_rgba(0,0,0,.04)]')}>
+    <div
+      onDragOver={(e) => { if (!disabled && e.dataTransfer.types.includes('Files')) e.preventDefault() }}
+      onDrop={(e) => { if (disabled || !e.dataTransfer.files.length) return; e.preventDefault(); void upload(e.dataTransfer.files) }}
+      className={cn('mx-4 mb-3.5 mt-1 shrink-0 rounded-xl border border-line bg-panel transition', expanded && 'border-tx3 shadow-[0_2px_10px_rgba(0,0,0,.04)]')}
+    >
+      {(files.length > 0 || uploading > 0 || upErr) && (
+        <div className="flex flex-wrap items-center gap-1.5 px-2.5 pt-2">
+          {files.map((f) => <AttachmentChip key={f.id} a={f} onRemove={() => setFiles((x) => x.filter((y) => y.id !== f.id))} />)}
+          {uploading > 0 && <span className="inline-flex items-center gap-1.5 text-[12px] text-tx3"><Spinner size={12} />上传中</span>}
+          {upErr && <span className="text-[12px] text-err">{upErr}</span>}
+        </div>
+      )}
       {quotes.length > 0 && (
         <div className="flex flex-wrap gap-1.5 px-2.5 pt-2">
           {quotes.map((q, i) => (
@@ -207,6 +267,7 @@ export function Composer({ onSend, quotes, removeQuote, agents, disabled }: {
         onChange={(e) => setText(e.target.value)}
         onFocus={() => setFocus(true)}
         onBlur={() => setFocus(false)}
+        onPaste={(e) => { const fs = [...e.clipboardData.files]; if (fs.length) { e.preventDefault(); void upload(fs) } }}
         onCompositionStart={() => (composing.current = true)}
         onCompositionEnd={() => (composing.current = false)}
         onKeyDown={(e) => {
@@ -219,6 +280,10 @@ export function Composer({ onSend, quotes, removeQuote, agents, disabled }: {
         className={cn('block max-h-[220px] w-full resize-none bg-transparent px-3 pb-0.5 pt-2.5 text-[13.5px] leading-relaxed text-tx outline-none placeholder:text-tx3', expanded ? 'min-h-[66px]' : 'min-h-[34px]')}
       />
       <div className="flex items-center gap-0.5 px-1.5 pb-1.5 pt-0.5">
+        <button title="上传附件（20 MB 以内，文档会提取文本供智能体阅读）" disabled={disabled} onClick={() => fileIn.current?.click()} className="grid size-7 place-items-center rounded-md text-tx2 hover:bg-hover disabled:opacity-40">
+          <Paperclip size={14} />
+        </button>
+        <input ref={fileIn} type="file" multiple hidden onChange={(e) => e.target.files && upload(e.target.files)} />
         <div className="flex items-center gap-0.5">
           {agents.map((a) => (
             <button key={a.id} title={`@${a.name}`} onClick={() => setText((t) => `${t}${t && !t.endsWith(' ') ? ' ' : ''}@${a.name} `)} className="flex h-7 items-center gap-1 rounded-md px-1.5 text-[12px] text-tx2 hover:bg-hover">
