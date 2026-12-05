@@ -5,6 +5,7 @@ import { Sparkles } from 'lucide-react'
 import { REQ_STATUS_LABEL, type FeatureDTO, type RequirementDTO } from '@specgate/shared'
 import { Button, cn, Field, Input, Modal, Pill, Select, Spinner, Textarea } from '@specgate/ui'
 import { api } from '../../lib/api'
+import { useProject } from '../../lib/queries'
 
 interface Candidate { title: string; description: string; level: 'L1' | 'L2' | 'L3'; priority: 'P0' | 'P1' | 'P2' }
 type SplitState = { runId: string; status: string; error: string | null; candidates: Candidate[] } | null
@@ -16,6 +17,7 @@ export function FeatureDrawer({ pid, feature, reqs, canWrite, onClose }: { pid: 
   const [err, setErr] = useState('')
   const qc = useQueryClient()
   const nav = useNavigate()
+  const proj = useProject(pid)
   useEffect(() => {
     setF(feature)
     if (feature?.id !== f?.id) {
@@ -58,16 +60,21 @@ export function FeatureDrawer({ pid, feature, reqs, canWrite, onClose }: { pid: 
     await qc.invalidateQueries({ queryKey: ['pool', pid] })
     setSplit(null)
   }
-  const bind = (k: 'name' | 'goal' | 'metric' | 'iteration') => ({ value: f[k] ?? '', disabled: !canWrite, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value }) })
+  const bind = (k: 'name' | 'goal' | 'metric') => ({ value: f[k] ?? '', disabled: !canWrite, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value }) })
   const running = split && (split.status === 'queued' || split.status === 'running')
   return (
     <Modal open onOpenChange={(v) => !v && onClose()} title={`F${feature.number} ${feature.name}`} width={680}>
       <div className="grid grid-cols-[1fr_120px_110px] gap-3">
         <Field label="名称"><Input {...bind('name')} /></Field>
-        <Field label="迭代"><Input {...bind('iteration')} placeholder="v1.1" /></Field>
+        <Field label="迭代">
+          <Select disabled={!canWrite} value={f.iteration ?? ''} onChange={(e) => setF({ ...f, iteration: e.target.value || null })}>
+            <option value="">未排期</option>
+            {(proj.data?.iterations ?? []).filter((i) => i.status !== 'closed' || i.id === f.iteration).map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
+          </Select>
+        </Field>
         <Field label="状态">
           <Select disabled={!canWrite} value={f.status} onChange={(e) => setF({ ...f, status: e.target.value as FeatureDTO['status'] })}>
-            <option value="planning">规划中</option><option value="active">进行中</option><option value="done">已完成</option>
+            <option value="planning">规划中</option><option value="active">进行中</option><option value="done">已完成</option><option value="closed">已关闭</option>
           </Select>
         </Field>
       </div>

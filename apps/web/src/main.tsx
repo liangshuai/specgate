@@ -14,6 +14,12 @@ import { TeamPage } from './features/team/TeamPage'
 import { SettingsPage } from './features/settings/SettingsPage'
 import { KbPage } from './features/kb/KbPage'
 import { InvitePage } from './features/auth/InvitePage'
+import { IterationsPage } from './features/iterations/IterationsPage'
+import { SpecsPage } from './features/specs/SpecsPage'
+import { ReposPage } from './features/repos/ReposPage'
+import { ActivityPage } from './features/activity/ActivityPage'
+import { AccountPage } from './features/account/AccountPage'
+import { LandingPage } from './features/landing/LandingPage'
 
 applyTheme(useUI.getState().theme)
 useUI.subscribe((s) => applyTheme(s.theme))
@@ -24,7 +30,9 @@ const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, ref
 const router = createBrowserRouter([
   { path: '/login', element: <LoginPage /> },
   { path: '/invite/:token', element: <InvitePage /> },
-  { path: '/', element: <HomeRedirect /> },
+  { path: '/', element: <LandingPage /> },
+  { path: '/app', element: <HomeRedirect /> },
+  { path: '/settings', element: <AccountPage /> },
   {
     path: '/p/:pid',
     element: <Shell />,
@@ -34,12 +42,17 @@ const router = createBrowserRouter([
       { path: 'r/:num', element: <SpacePage /> },
       { path: 'inbox', element: <InboxPage /> },
       { path: 'c/general', element: <ChannelPage /> },
+      { path: 'c/:cid', element: <ChannelPage /> },
+      { path: 'iterations', element: <IterationsPage /> },
+      { path: 'specs', element: <SpecsPage /> },
+      { path: 'repos', element: <ReposPage /> },
+      { path: 'agents', element: <ActivityPage /> },
       { path: 'team', element: <TeamPage /> },
       { path: 'kb', element: <KbPage /> },
       { path: 'settings', element: <SettingsPage /> },
     ],
   },
-  { path: '*', element: <Navigate to="/" replace /> },
+  { path: '*', element: <Navigate to="/app" replace /> },
 ])
 
 createRoot(document.getElementById('root')!).render(

@@ -1,20 +1,21 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useParams, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy, History, Plus, RotateCw, Settings2, Trash2, UserPlus, X } from 'lucide-react'
-import type { AgentConfigDTO, ArtifactKey, MemberDTO } from '@specgate/shared'
+import { Copy, FileUp, History, Plus, RotateCw, Settings2, Sparkles, Trash2, UserPlus, X } from 'lucide-react'
+import type { AgentConfigDTO, ArtifactKey, MemberDTO, SkillDTO } from '@specgate/shared'
 import { Avatar, BotAvatar, Button, cn, Field, Input, Modal, Pill, Select, Textarea, type PillTone } from '@specgate/ui'
 import { api } from '../../lib/api'
 import { useProject, useSession } from '../../lib/queries'
 import { fmtTime, PageHeader, PERM_LABEL, ROLE_LABEL, SIGN_LABEL, Switch, Tabs } from '../common/Page'
 
 interface Invite { id: string; email: string; role: keyof typeof ROLE_LABEL; perm: keyof typeof PERM_LABEL; signoff: keyof typeof SIGN_LABEL | null; token: string; expiresAt: number; createdAt: number }
-const TABS = [['members', '成员'], ['agents', '智能体']] as const
+const TABS = [['members', '成员'], ['agents', '智能体'], ['skills', '技能']] as const
 
 export function TeamPage() {
   const { pid = '' } = useParams()
   const [sp, setSp] = useSearchParams()
-  const tab = (sp.get('tab') as 'members' | 'agents') ?? 'members'
+  const tab = (sp.get('tab') as 'members' | 'agents' | 'skills') ?? 'members'
+  const [skillEdit, setSkillEdit] = useState<Partial<SkillDTO> | null>(null)
   const proj = useProject(pid)
   const admin = proj.data?.me.perm === 'admin'
   const [inviting, setInviting] = useState(false)
@@ -24,13 +25,16 @@ export function TeamPage() {
       <PageHeader title="团队" desc="成员负责讨论与签核；智能体负责起草、补全与检查，所有改动都以提案形式经人采纳">
         {admin && tab === 'members' && <Button variant="primary" onClick={() => setInviting(true)}><UserPlus size={13} />邀请成员</Button>}
         {admin && tab === 'agents' && <Button variant="primary" onClick={() => setAgentEdit({})}><Plus size={13} />添加智能体</Button>}
+        {admin && tab === 'skills' && <SkillImport pid={pid} />}
+        {admin && tab === 'skills' && <Button variant="primary" onClick={() => setSkillEdit({})}><Plus size={13} />新建技能</Button>}
       </PageHeader>
       <Tabs tabs={TABS} value={tab} onChange={(k) => setSp(k === 'members' ? {} : { tab: k }, { replace: true })} />
       <div className="scroll min-h-0 flex-1 overflow-auto px-7 py-5">
-        {tab === 'members' ? <Members pid={pid} admin={admin} /> : <Agents pid={pid} admin={admin} onEdit={setAgentEdit} />}
+        {tab === 'members' ? <Members pid={pid} admin={admin} /> : tab === 'agents' ? <Agents pid={pid} admin={admin} onEdit={setAgentEdit} /> : <Skills pid={pid} admin={admin} onEdit={setSkillEdit} />}
       </div>
       <InviteDialog pid={pid} open={inviting} onOpenChange={setInviting} />
       <AgentDialog pid={pid} agent={agentEdit} models={proj.data?.models ?? []} onClose={() => setAgentEdit(null)} />
+      <SkillDialog pid={pid} skill={skillEdit} onClose={() => setSkillEdit(null)} />
     </div>
   )
 }
@@ -143,11 +147,12 @@ function InviteDialog({ pid, open, onOpenChange }: { pid: string; open: boolean;
 /* ---------------- 智能体 ---------------- */
 
 const OWNS: [ArtifactKey, string][] = [['spec', '需求规格'], ['tech', '技术方案'], ['ac', '验收标准'], ['questions', '待确认']]
-const ROLEKEY = { pm: '产品经理', dev: '开发工程师', test: '测试工程师', custom: '自定义' } as const
+const ROLEKEY = { pm: '产品经理', dev: '开发工程师', test: '测试工程师', design: '交互设计', custom: '自定义' } as const
 const TEMPLATES: Partial<AgentConfigDTO>[] = [
   { name: 'Steve', role: '产品经理', roleKey: 'pm', color: '#E0662E', owns: ['spec', 'questions'] },
   { name: 'James', role: '开发工程师', roleKey: 'dev', color: '#2F6FEB', owns: ['tech'] },
   { name: 'Kent', role: '测试工程师', roleKey: 'test', color: '#2C8C6A', owns: ['ac'] },
+  { name: 'Ive', role: '交互设计', roleKey: 'design', color: '#C2410C', owns: ['spec'], promptExtra: '对照设计稿检查规则：每个页面的空态、加载、错误、无权限状态都要有对应规则或体验抽查项。' },
   { name: '', role: '安全评审', roleKey: 'custom', color: '#7C5C3B', owns: ['tech'], promptExtra: '重点检查鉴权、数据脱敏、审计日志与越权访问。' },
 ]
 
@@ -155,6 +160,8 @@ function Agents({ pid, admin, onEdit }: { pid: string; admin: boolean; onEdit: (
   const proj = useProject(pid)
   const qc = useQueryClient()
   const [runsOf, setRunsOf] = useState<AgentConfigDTO | null>(null)
+  const skills = useSkills(pid)
+  const skillMap = new Map((skills.data ?? []).map((x) => [x.id, x]))
   const toggle = async (a: AgentConfigDTO, enabled: boolean) => {
     await api(`/api/projects/${pid}/agents/${a.id}`, { enabled }, 'PATCH')
     await qc.invalidateQueries({ queryKey: ['project', pid] })
@@ -174,6 +181,7 @@ function Agents({ pid, admin, onEdit }: { pid: string; admin: boolean; onEdit: (
             <Switch checked={a.enabled} disabled={!admin} onChange={(v) => toggle(a, v)} />
           </div>
           <div className="mt-3 flex flex-wrap gap-1">
+            {a.skills.map((id) => skillMap.get(id)).filter(Boolean).map((sk) => <Pill key={sk!.id} tone="warn"><Sparkles size={9} />{sk!.name}</Pill>)}
             {a.owns.map((o) => <Pill key={o} tone="blue">{OWNS.find((x) => x[0] === o)?.[1]}</Pill>)}
             <Pill>{a.writeMode === 'propose' ? '提案模式' : '草稿模式'}</Pill>
           </div>
@@ -221,16 +229,17 @@ function AgentDialog({ pid, agent, models, onClose }: { pid: string; agent: Part
   const [err, setErr] = useState('')
   const [seen, setSeen] = useState<unknown>(null)
   const qc = useQueryClient()
+  const skills = useSkills(pid)
   if (agent !== seen) {
     setSeen(agent)
-    setF(agent && !agent.id ? { ...TEMPLATES[3], name: '' } : (agent ?? {}))
+    setF(agent && !agent.id ? { ...TEMPLATES[4], name: '' } : (agent ?? {}))
     setErr('')
   }
   const set = (patch: Partial<AgentConfigDTO>) => setF((o) => ({ ...o, ...patch }))
   const save = async () => {
     setErr('')
     try {
-      const body = { name: f.name, role: f.role, roleKey: f.roleKey, color: f.color, owns: f.owns, modelId: f.modelId, writeMode: f.writeMode, promptExtra: f.promptExtra ?? '', escalationRules: f.escalationRules ?? '' }
+      const body = { name: f.name, role: f.role, roleKey: f.roleKey, color: f.color, owns: f.owns, modelId: f.modelId, writeMode: f.writeMode, skills: f.skills ?? [], promptExtra: f.promptExtra ?? '', escalationRules: f.escalationRules ?? '' }
       if (isNew) await api(`/api/projects/${pid}/agents`, body)
       else await api(`/api/projects/${pid}/agents/${agent!.id}`, body, 'PATCH')
       await qc.invalidateQueries({ queryKey: ['project', pid] })
@@ -271,8 +280,123 @@ function AgentDialog({ pid, agent, models, onClose }: { pid: string; agent: Part
           ))}
         </div>
       </Field>
+      <Field label="技能" hint="挂载的技能会列在系统提示词里，任务相关时智能体会加载完整指令">
+        <div className="flex flex-wrap gap-1.5">
+          {!skills.data?.length && <span className="text-[12px] text-tx3">还没有技能，在「技能」页创建或导入 SKILL.md</span>}
+          {skills.data?.map((sk) => {
+            const on = f.skills?.includes(sk.id) ?? false
+            return (
+              <button key={sk.id} type="button" title={sk.description} onClick={() => set({ skills: on ? (f.skills ?? []).filter((x) => x !== sk.id) : [...(f.skills ?? []), sk.id] })} className={cn('flex h-7 items-center gap-1 rounded-[7px] border px-2 text-[12px]', on ? 'border-tx bg-inv text-invtx' : 'border-line text-tx2 hover:border-tx3')}>
+                <Sparkles size={11} />{sk.name}
+              </button>
+            )
+          })}
+        </div>
+      </Field>
       <Field label="补充提示词" hint="追加到系统提示词，用于约束关注点和输出风格"><Textarea rows={3} value={f.promptExtra ?? ''} onChange={(e) => set({ promptExtra: e.target.value })} /></Field>
       <Field label="升级规则" hint="遇到这些情况时不自行决定，转为待确认问题"><Textarea rows={2} value={f.escalationRules ?? ''} onChange={(e) => set({ escalationRules: e.target.value })} placeholder="例如：涉及金额、合规、跨系统接口变更" /></Field>
+      {err && <div className="text-[12.5px] text-err">{err}</div>}
+    </Modal>
+  )
+}
+
+/* ---------------- 技能 ---------------- */
+
+const useSkills = (pid: string) => useQuery({ queryKey: ['skills', pid], queryFn: () => api<{ skills: SkillDTO[] }>(`/api/projects/${pid}/skills`).then((r) => r.skills) })
+
+const SKILL_TEMPLATES: Partial<SkillDTO>[] = [
+  { name: '接口契约评审', description: '起草或审查接口契约时使用', content: '1. 每个接口写明方法、路径、请求与响应字段（类型、必填、约束）。\n2. 列出全部错误码及触发条件。\n3. 分页、排序、幂等键、鉴权方式必须说明。\n4. 与已有接口冲突时用 search_code 查实现并在 sources 中注明。' },
+  { name: '验收标准写法', description: '把业务规则写成可自动断言的 Given/When/Then', content: '1. 每条规则至少一条正向、一条反向用例。\n2. Then 必须是可断言的结果。\n3. 数量边界写具体值和边界外一个值。\n4. method 优先 api，其次 e2e。' },
+  { name: '数据迁移检查', description: '涉及表结构或数据变更时使用', content: '检查：迁移脚本可回滚；大表加字段的锁影响；历史数据回填策略；灰度期间新旧代码兼容。' },
+]
+
+function Skills({ pid, admin, onEdit }: { pid: string; admin: boolean; onEdit: (s: Partial<SkillDTO>) => void }) {
+  const q = useSkills(pid)
+  const proj = useProject(pid)
+  const qc = useQueryClient()
+  const remove = async (s: SkillDTO) => {
+    if (!confirm(`删除技能「${s.name}」？挂载它的智能体会自动卸载。`)) return
+    await api(`/api/projects/${pid}/skills/${s.id}`, undefined, 'DELETE')
+    await Promise.all([qc.invalidateQueries({ queryKey: ['skills', pid] }), qc.invalidateQueries({ queryKey: ['project', pid] })])
+  }
+  return (
+    <div className="max-w-[980px]">
+      <div className="mb-4 rounded-[10px] bg-soft px-4 py-3 text-[12.5px] leading-relaxed text-tx2">
+        技能是可复用的指令包：团队的规范、检查清单、写作口径。挂载到智能体后，它的名称和用途会出现在智能体的提示词里，任务相关时智能体调用 <code className="rounded bg-chip px-1">use_skill</code> 加载全文。兼容 SKILL.md 格式（frontmatter 中的 name / description + 正文）。
+      </div>
+      {!q.data?.length && (
+        <div className="rounded-[10px] border border-dashed border-frame p-5">
+          <div className="mb-2 text-[13px] font-medium">从模板开始</div>
+          <div className="flex flex-wrap gap-2">{SKILL_TEMPLATES.map((t) => <Button key={t.name} size="sm" disabled={!admin} onClick={() => onEdit(t)}><Sparkles size={12} />{t.name}</Button>)}</div>
+        </div>
+      )}
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3">
+        {q.data?.map((s) => {
+          const users = (proj.data?.agents ?? []).filter((a) => a.skills.includes(s.id))
+          return (
+            <div key={s.id} className="flex flex-col rounded-[10px] border border-line p-3.5">
+              <div className="flex items-center gap-2"><Sparkles size={14} className="text-warn" /><span className="text-[13.5px] font-semibold">{s.name}</span></div>
+              <div className="mt-1 text-[12px] text-tx2">{s.description || '（未填写用途）'}</div>
+              <pre className="mt-2 line-clamp-4 whitespace-pre-wrap rounded-md bg-soft px-2 py-1.5 font-sans text-[11.5px] text-tx3">{s.content}</pre>
+              <div className="mt-auto flex items-center gap-1.5 border-t border-line2 pt-2.5 text-[11.5px] text-tx3">
+                {users.length ? <>挂载于 {users.map((a) => <span key={a.id} className="rounded bg-chip px-1 text-tx2">{a.name}</span>)}</> : '未挂载'}
+                <span className="flex-1" />
+                {admin && <Button size="sm" variant="ghost" onClick={() => onEdit(s)}>编辑</Button>}
+                {admin && <Button size="sm" variant="ghost" onClick={() => remove(s)}><Trash2 size={12} /></Button>}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function SkillImport({ pid }: { pid: string }) {
+  const qc = useQueryClient()
+  const ref = useRef<HTMLInputElement>(null)
+  const up = async (f: File) => {
+    const fd = new FormData()
+    fd.append('file', f)
+    const res = await fetch(`/api/projects/${pid}/skills`, { method: 'POST', body: fd, credentials: 'include' })
+    if (!res.ok) alert((await res.json()).error?.message ?? '导入失败')
+    await qc.invalidateQueries({ queryKey: ['skills', pid] })
+    if (ref.current) ref.current.value = ''
+  }
+  return (
+    <>
+      <Button onClick={() => ref.current?.click()}><FileUp size={13} />导入 SKILL.md</Button>
+      <input ref={ref} type="file" accept=".md,text/markdown" hidden onChange={(e) => e.target.files?.[0] && up(e.target.files[0])} />
+    </>
+  )
+}
+
+function SkillDialog({ pid, skill, onClose }: { pid: string; skill: Partial<SkillDTO> | null; onClose: () => void }) {
+  const [f, setF] = useState<Partial<SkillDTO>>({})
+  const [seen, setSeen] = useState<unknown>(null)
+  const [err, setErr] = useState('')
+  const qc = useQueryClient()
+  if (skill !== seen) {
+    setSeen(skill)
+    setF(skill ?? {})
+    setErr('')
+  }
+  const save = async () => {
+    try {
+      const body = { name: f.name, description: f.description ?? '', content: f.content ?? '' }
+      if (skill?.id) await api(`/api/projects/${pid}/skills/${skill.id}`, body, 'PUT')
+      else await api(`/api/projects/${pid}/skills`, body)
+      await qc.invalidateQueries({ queryKey: ['skills', pid] })
+      onClose()
+    } catch (e) {
+      setErr((e as Error).message)
+    }
+  }
+  return (
+    <Modal open={skill != null} onOpenChange={(v) => !v && onClose()} title={skill?.id ? `编辑技能 ${skill.name}` : '新建技能'} width={640} footer={<><Button onClick={onClose}>取消</Button><Button variant="primary" disabled={!f.name?.trim()} onClick={save}>保存</Button></>}>
+      <Field label="名称" required><Input value={f.name ?? ''} onChange={(e) => setF({ ...f, name: e.target.value })} autoFocus /></Field>
+      <Field label="何时使用" hint="一句话，智能体据此判断是否加载"><Input value={f.description ?? ''} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field>
+      <Field label="指令" hint="Markdown；写清步骤、检查项和输出要求"><Textarea rows={12} value={f.content ?? ''} onChange={(e) => setF({ ...f, content: e.target.value })} className="font-mono text-[12.5px]" /></Field>
       {err && <div className="text-[12.5px] text-err">{err}</div>}
     </Modal>
   )

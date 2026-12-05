@@ -44,8 +44,8 @@ export function Switch({ checked, onChange, disabled }: { checked: boolean; onCh
   )
 }
 
-export const ROLE_LABEL = { product: '产品', dev: '开发', test: '测试', biz: '业务', architect: '架构' } as const
+export const ROLE_LABEL = { product: '产品', dev: '开发', test: '测试', design: '设计', biz: '业务', architect: '架构' } as const
 export const PERM_LABEL = { admin: '管理员', member: '成员', readonly: '只读' } as const
-export const SIGN_LABEL = { spec: '需求规格', tech: '技术方案', ac: '验收标准', ux: '体验' } as const
+export const SIGN_LABEL = { spec: '需求规格', design: '设计稿', tech: '技术方案', ac: '验收标准', ux: '体验' } as const
 export const fmtTime = (t: number) => new Date(t).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 export const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`)

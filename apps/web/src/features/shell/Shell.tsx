@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Navigate, NavLink, Outlet, useNavigate, useParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { BookOpen, Inbox, LayoutGrid, LogOut, Moon, Plus, Settings, Sun, Users } from 'lucide-react'
+import { Activity, UserCog, BookOpen, CalendarRange, FileClock, GitBranch, Inbox, LayoutGrid, LogOut, Moon, Plus, Settings, Sun, Users } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { NewChannelDialog } from '../channel/ChannelPage'
 import { REQ_STATUS_LABEL, type DomainEvent, type MessageDTO, type ProposalDTO } from '@specgate/shared'
 import { Avatar, Button, cn, Field, Input, Modal, Spinner } from '@specgate/ui'
 import { api } from '../../lib/api'
@@ -101,13 +103,24 @@ function RealtimeBridge({ pid, userId }: { pid: string; userId: string }) {
           upsertProposal(e.proposal)
           break
         case 'agent.delta':
-          streams.push(e.topic.slice(4), e.messageId, e.agentId, e.delta)
+          streams.push(e.topic, e.messageId, e.agentId, e.delta)
           break
         case 'agent.tool':
-          streams.setTool(e.agentId, e.phase === 'start' ? e.tool : null)
+          if (!e.topic.startsWith('project:')) streams.setTool(e.agentId, e.phase === 'start' ? { topic: e.topic, tool: e.tool } : null)
+          void qc.invalidateQueries({ queryKey: ['runs', pid] })
+          break
+        case 'agent.run.started':
+          void qc.invalidateQueries({ queryKey: ['runs', pid] })
           break
         case 'agent.run.finished':
           streams.setTool(e.run.agentId, null)
+          void qc.invalidateQueries({ queryKey: ['runs', pid] })
+          break
+        case 'channels.changed':
+          void qc.invalidateQueries({ queryKey: ['project', pid] })
+          break
+        case 'repos.changed':
+          void qc.invalidateQueries({ queryKey: ['repos', pid] })
           break
         case 'inbox.changed':
           qc.setQueryData<{ projects: unknown[]; inbox: number }>(['projects'], (o) => (o ? { ...o, inbox: e.count } : o))
@@ -143,7 +156,7 @@ export function Shell() {
   )
 }
 
-function Rail({ pid }: { pid: string }) {
+export function Rail({ pid }: { pid: string }) {
   const ps = useProjects()
   const [open, setOpen] = useState(false)
   const theme = useUI((s) => s.theme)
@@ -160,8 +173,13 @@ function Rail({ pid }: { pid: string }) {
         <Plus size={14} />
       </button>
       <span className="flex-1" />
-      <NavLink to={`/p/${pid}/settings`} title="项目设置" className={({ isActive }) => cn('grid size-[34px] place-items-center rounded-[9px] text-tx2 hover:bg-side-hover hover:text-tx', isActive && 'bg-side-sel text-tx')}>
-        <Settings size={16} />
+      {pid && (
+        <NavLink to={`/p/${pid}/settings`} title="项目设置" className={({ isActive }) => cn('grid size-[34px] place-items-center rounded-[9px] text-tx2 hover:bg-side-hover hover:text-tx', isActive && 'bg-side-sel text-tx')}>
+          <Settings size={16} />
+        </NavLink>
+      )}
+      <NavLink to="/settings" title="个人与全局设置" className={({ isActive }) => cn('grid size-[34px] place-items-center rounded-[9px] text-tx2 hover:bg-side-hover hover:text-tx', isActive && 'bg-side-sel text-tx')}>
+        <UserCog size={16} />
       </NavLink>
       <button title="切换主题" onClick={() => { const t = dark ? 'light' : 'dark'; setTheme(t); applyTheme(t) }} className="grid size-[34px] place-items-center rounded-[9px] text-tx2 hover:bg-side-hover hover:text-tx">
         {dark ? <Sun size={16} /> : <Moon size={16} />}
@@ -183,6 +201,11 @@ function Sidebar({ pid }: { pid: string }) {
   const qc = useQueryClient()
   const nav = useNavigate()
   const active = pool.data?.requirements.filter((r) => ACTIVE.has(r.status)) ?? []
+  const [newCh, setNewCh] = useState(false)
+  const [showArchived, setShowArchived] = useState(false)
+  const chans = p.data?.channels ?? []
+  const activeIt = p.data?.iterations.find((i) => i.status === 'active')
+  const runs = useQuery({ queryKey: ['runs', pid, 'active-count'], queryFn: () => api<{ runs: unknown[] }>(`/api/projects/${pid}/runs?status=active`).then((r) => r.runs.length), refetchInterval: 15_000 })
   const item = 'flex h-[31px] items-center gap-2.5 rounded-lg px-2.5 text-[13px] text-tx2 hover:bg-side-hover hover:text-tx'
   const on = ({ isActive }: { isActive: boolean }) => cn(item, isActive && 'bg-side-sel font-medium text-tx')
   const logout = async () => {
@@ -206,14 +229,30 @@ function Sidebar({ pid }: { pid: string }) {
         <Inbox size={15} />待我处理
         {(ps.data?.inbox ?? 0) > 0 && <span className="ml-auto rounded-lg bg-err px-1.5 text-[10.5px] font-semibold leading-4 text-white">{ps.data?.inbox}</span>}
       </NavLink>
+      <NavLink to={`/p/${pid}/iterations`} className={on}>
+        <CalendarRange size={15} />迭代
+        {activeIt && <span className="ml-auto truncate text-[11.5px] text-tx3">{activeIt.name}</span>}
+      </NavLink>
+      <div className="px-2.5 pb-1 pt-3 text-[11.5px] font-medium text-tx3">规约资产</div>
       <NavLink to={`/p/${pid}/kb`} className={on}>
         <BookOpen size={15} />知识库
       </NavLink>
+      <NavLink to={`/p/${pid}/specs`} className={on}>
+        <FileClock size={15} />历史规约
+      </NavLink>
+      <NavLink to={`/p/${pid}/repos`} className={on}>
+        <GitBranch size={15} />代码库
+      </NavLink>
+      <div className="px-2.5 pb-1 pt-3 text-[11.5px] font-medium text-tx3">协作</div>
       <NavLink to={`/p/${pid}/team`} className={on}>
         <Users size={15} />团队与智能体
       </NavLink>
-      <div className="px-2.5 pb-1 pt-3.5 text-[11.5px] font-medium text-tx3">进行中的需求</div>
-      <div className="scroll min-h-0 overflow-y-auto">
+      <NavLink to={`/p/${pid}/agents`} className={on}>
+        <Activity size={15} />智能体动态
+        {(runs.data ?? 0) > 0 && <span className="ml-auto flex items-center gap-1 text-[11.5px] text-ok"><i className="size-1.5 animate-pulse rounded-full bg-ok" />{runs.data}</span>}
+      </NavLink>
+      <div className="px-2.5 pb-1 pt-3 text-[11.5px] font-medium text-tx3">进行中的需求</div>
+      <div className="scroll min-h-[60px] shrink overflow-y-auto">
         {active.length === 0 && <div className="px-2.5 py-1 text-[12px] text-tx3">暂无，去需求池开启讨论</div>}
         {active.map((r) => (
           <NavLink key={r.id} to={`/p/${pid}/r/${r.number}`} className={({ isActive }) => cn('mb-px block rounded-lg px-2.5 py-1.5 hover:bg-side-hover', isActive && 'bg-side-sel')}>
@@ -229,16 +268,33 @@ function Sidebar({ pid }: { pid: string }) {
           </NavLink>
         ))}
       </div>
-      <div className="px-2.5 pb-1 pt-3.5 text-[11.5px] font-medium text-tx3">频道</div>
-      <NavLink to={`/p/${pid}/c/general`} className={on}>
-        <span className="w-[15px] text-center text-tx3">#</span>general
-      </NavLink>
+      <div className="group/ch flex items-center px-2.5 pb-1 pt-3 text-[11.5px] font-medium text-tx3">
+        频道
+        {p.data?.me.perm !== 'readonly' && <button title="新建频道" onClick={() => setNewCh(true)} className="ml-auto grid size-5 place-items-center rounded text-tx3 opacity-0 hover:bg-side-hover hover:text-tx group-hover/ch:opacity-100"><Plus size={13} /></button>}
+      </div>
+      <div className="shrink-0">
+        {chans.filter((c) => !c.archivedAt).map((c) => (
+          <NavLink key={c.id} to={c.name === 'general' ? `/p/${pid}/c/general` : `/p/${pid}/c/${c.id}`} className={on}>
+            <span className="w-[15px] text-center text-tx3">#</span><span className="truncate">{c.name}</span>
+          </NavLink>
+        ))}
+        {chans.some((c) => c.archivedAt) && (
+          <button onClick={() => setShowArchived((v) => !v)} className="px-2.5 py-1 text-[11.5px] text-tx3 hover:text-tx2">{showArchived ? '收起' : `已归档 ${chans.filter((c) => c.archivedAt).length} 个`}</button>
+        )}
+        {showArchived && chans.filter((c) => c.archivedAt).map((c) => (
+          <NavLink key={c.id} to={`/p/${pid}/c/${c.id}`} className={on}>
+            <span className="w-[15px] text-center text-tx3">#</span><span className="truncate text-tx3">{c.name}</span>
+          </NavLink>
+        ))}
+      </div>
+      <NewChannelDialog pid={pid} open={newCh} onOpenChange={setNewCh} />
       <div className="mt-auto flex items-center gap-2.5 rounded-[10px] px-2.5 py-2">
-        <Avatar text={s.data?.user?.initials ?? ''} online />
+        <NavLink to="/settings" title="个人与全局设置"><Avatar text={s.data?.user?.initials ?? ''} online /></NavLink>
         <div className="min-w-0 flex-1">
           <div className="text-[13px] font-semibold leading-tight">{s.data?.user?.name}</div>
           <div className="truncate text-[11.5px] text-tx3">{s.data?.user?.email}</div>
         </div>
+        <NavLink to="/settings" title="设置" className="grid size-7 place-items-center rounded-md text-tx3 hover:bg-side-hover hover:text-tx"><Settings size={14} /></NavLink>
         <button title="退出登录" onClick={logout} className="grid size-7 place-items-center rounded-md text-tx3 hover:bg-side-hover hover:text-tx">
           <LogOut size={14} />
         </button>

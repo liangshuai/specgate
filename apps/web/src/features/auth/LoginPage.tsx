@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { Button, Field, Input } from '@specgate/ui'
 import { api } from '../../lib/api'
@@ -18,7 +18,7 @@ export function LoginPage() {
     try {
       await api('/api/auth/login', { email, password })
       await qc.invalidateQueries({ queryKey: ['session'] })
-      nav('/')
+      nav('/app')
     } catch (e) {
       setErr((e as Error).message)
     } finally {
@@ -45,6 +45,7 @@ export function LoginPage() {
         <Button variant="primary" className="h-8 w-full justify-center" disabled={busy}>
           {busy ? '登录中…' : '登录'}
         </Button>
+        <Link to="/" className="mt-4 block text-center text-[12px] text-tx3 hover:text-tx">了解 SpecGate</Link>
       </form>
     </div>
   )

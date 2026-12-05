@@ -1,12 +1,14 @@
-import type { AgentConfigDTO, FeatureDTO, MemberDTO, MessageDTO, ProjectDTO, ProposalDTO, RequirementDTO, UserDTO } from '@specgate/shared'
+import type { AgentConfigDTO, ChannelDTO, FeatureDTO, IterationDTO, MemberDTO, MessageDTO, ProjectDTO, ProposalDTO, RequirementDTO, SignoffKey, UserDTO } from '@specgate/shared'
 
 export interface ProjectBundle {
   project: ProjectDTO
-  me: { projectId: string; userId: string; role: string; perm: 'admin' | 'member' | 'readonly'; signoff: 'spec' | 'tech' | 'ac' | 'ux' | null }
+  me: { projectId: string; userId: string; role: string; perm: 'admin' | 'member' | 'readonly'; signoff: SignoffKey | null }
   members: MemberDTO[]
   agents: AgentConfigDTO[]
   models: string[]
   generalChannelId: string | null
+  channels: ChannelDTO[]
+  iterations: IterationDTO[]
 }
 export interface PoolData {
   features: FeatureDTO[]

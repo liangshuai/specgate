@@ -1,29 +1,16 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
+import { Plus, Trash2 } from 'lucide-react'
+import { CHECK_CATALOG } from '@specgate/domain'
 import { useNavigate, useParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button, cn, Field, Input, Modal, Textarea } from '@specgate/ui'
 import { api } from '../../lib/api'
 import { useProject } from '../../lib/queries'
 import { applyTheme, useUI, type Theme } from '../../stores/ui'
-import { PageHeader, Section } from '../common/Page'
+import { PageHeader, Section, Switch } from '../common/Page'
 
 type Req = 'required' | 'suggested' | 'none'
 type Matrix = Record<'L1' | 'L2' | 'L3', Record<string, Req>>
-const CHECKS: [string, string, string][] = [
-  ['rules_present', 'G0 需求规格', '至少有一条业务规则'],
-  ['rules_agreed', 'G0 需求规格', '规则全部达成共识'],
-  ['no_vague_words', 'G0 需求规格', '没有模糊词'],
-  ['questions_closed', 'G0 需求规格', '待确认问题全部关闭'],
-  ['out_of_scope', 'G0 需求规格', '写明不做什么'],
-  ['spec_signed', 'G0 需求规格', '需求规格签核'],
-  ['tech_contract', 'G1 技术方案', '接口契约已定义'],
-  ['tech_boundary', 'G1 技术方案', '改动边界已说明'],
-  ['tech_signed', 'G1 技术方案', '技术方案签核'],
-  ['ac_coverage', 'G2 验收标准', '每条规则至少一条验收标准'],
-  ['ac_auto_ratio', 'G2 验收标准', '可自动化验证比例达标'],
-  ['ux_checks', 'G2 验收标准', '体验检查项已列出'],
-  ['ac_signed', 'G2 验收标准', '验收标准签核'],
-]
 const NEXT: Record<Req, Req> = { required: 'suggested', suggested: 'none', none: 'required' }
 const REQ_UI: Record<Req, [string, string]> = { required: ['必须', 'bg-inv text-invtx'], suggested: ['建议', 'bg-warnbg text-warn'], none: ['—', 'bg-chip text-tx3'] }
 const COLORS = ['#1F2329', '#E0662E', '#2C8C6A', '#2F6FEB', '#C2410C', '#7C5C3B', '#D6453D', '#0E7490']
@@ -77,65 +64,120 @@ function Basic({ pid, admin }: { pid: string; admin: boolean }) {
   )
 }
 
+interface Custom { id: string; gate: 'G0' | 'G1' | 'G2'; label: string; description: string; confirmBy: 'spec' | 'tech' | 'ac' | 'ux' | 'design' | 'admin'; levels: Record<'L1' | 'L2' | 'L3', Req> }
+interface Policy { matrix: Matrix; vagueWords: string[]; autoRatio: Record<'L1' | 'L2' | 'L3', number>; customChecks: Custom[]; allowWaiver: boolean }
+const LV = ['L1', 'L2', 'L3'] as const
+const LV_DESC = { L1: '全自动：小改动，智能体直接实现', L2: '规约驱动：常规需求，规约齐全后实现', L3: '人工主导：高风险或体验敏感，设计与方案必须评审' }
+const STAGES = { G0: ['G0 需求规格', '讨论清楚做什么、不做什么'], G1: ['G1 设计与技术方案', '界面怎么呈现、代码怎么改'], G2: ['G2 验收标准', '怎样算做对了'] } as const
+const CONFIRM_BY = { admin: '管理员', spec: '需求规格签核人', design: '设计签核人', tech: '技术方案签核人', ac: '验收标准签核人' } as const
+
+function ModeCell({ v, onChange, disabled }: { v: Req; onChange: (r: Req) => void; disabled: boolean }) {
+  const [txt, cls] = REQ_UI[v]
+  return <button disabled={disabled} title="点击切换：必须 → 建议 → 不检查" onClick={() => onChange(NEXT[v])} className={cn('h-[20px] w-[46px] rounded-[5px] text-[11px] font-medium', cls, !disabled && 'hover:opacity-80')}>{txt}</button>
+}
+
 function GateRules({ pid, admin }: { pid: string; admin: boolean }) {
-  const q = useQuery({ queryKey: ['gate-rules', pid], queryFn: () => api<{ matrix: Matrix; vagueWords: string[] }>(`/api/projects/${pid}/gate-rules`) })
-  const [m, setM] = useState<Matrix | null>(null)
-  const [words, setWords] = useState('')
-  const [msg, setMsg] = useState('')
+  const q = useQuery({ queryKey: ['gate-rules', pid], queryFn: () => api<Policy>(`/api/projects/${pid}/gate-rules`) })
+  const [p, setP] = useState<Policy | null>(null)
+  const [word, setWord] = useState('')
+  const [msg, setMsg] = useState<[string, boolean] | null>(null)
   const qc = useQueryClient()
   useEffect(() => {
-    if (q.data) {
-      setM(q.data.matrix)
-      setWords(q.data.vagueWords.join('、'))
-    }
+    if (q.data) setP(q.data)
   }, [q.data])
-  if (!m) return null
+  if (!p) return null
+  const dirty = JSON.stringify(p) !== JSON.stringify(q.data)
   const save = async () => {
-    const vagueWords = words.split(/[、,，\s]+/).map((s) => s.trim()).filter(Boolean)
-    await api(`/api/projects/${pid}/gate-rules`, { matrix: m, vagueWords }, 'PUT')
-    await qc.invalidateQueries({ queryKey: ['gate-rules', pid] })
-    void qc.invalidateQueries({ queryKey: ['req', pid] })
-    setMsg('已保存，进行中的需求已按新规则重算门禁')
-    setTimeout(() => setMsg(''), 2500)
+    try {
+      await api(`/api/projects/${pid}/gate-rules`, p, 'PUT')
+      await qc.invalidateQueries({ queryKey: ['gate-rules', pid] })
+      void qc.invalidateQueries({ queryKey: ['req', pid] })
+      void qc.invalidateQueries({ queryKey: ['pool', pid] })
+      setMsg(['已保存，讨论中的需求已按新规则重算门禁', true])
+    } catch (e) {
+      setMsg([(e as Error).message, false])
+    }
+    setTimeout(() => setMsg(null), 3000)
   }
-  let lastGroup = ''
+  const setMode = (l: (typeof LV)[number], k: string, v: Req) => setP({ ...p, matrix: { ...p.matrix, [l]: { ...p.matrix[l], [k]: v } } })
+  const setCustom = (i: number, patch: Partial<Custom>) => setP({ ...p, customChecks: p.customChecks.map((c, j) => (j === i ? { ...c, ...patch } : c)) })
+  const th = '[&>th]:border-b [&>th]:border-line [&>th]:px-2 [&>th]:py-1.5 [&>th]:text-left [&>th]:text-[11.5px] [&>th]:font-medium [&>th]:text-tx3'
   return (
-    <Section title="门禁规则" desc="按需求分级配置每项检查：必须项未通过会阻塞交付，建议项只提示。点击单元格切换">
+    <Section title="门禁规则" desc="交给智能体实现之前必须满足的条件。按需求分级配置，讨论中的需求实时计算">
+      <div className="mb-4 grid grid-cols-3 gap-2.5 text-[12px]">
+        <div className="rounded-lg bg-soft p-2.5"><b className="text-tx">自动检查</b><div className="mt-0.5 text-tx3">根据产物内容和签核状态实时判断，下表配置每项在各分级是否必须</div></div>
+        <div className="rounded-lg bg-soft p-2.5"><b className="text-tx">人工确认</b><div className="mt-0.5 text-tx3">自动无法判断的事项（如安全评审），由指定签核人在门禁详情中确认</div></div>
+        <div className="rounded-lg bg-soft p-2.5"><b className="text-tx">豁免</b><div className="mt-0.5 text-tx3">特殊情况下管理员可以豁免未通过项，必须填写原因，记录在讨论区和交付记录中</div></div>
+      </div>
+      <div className="mb-2 flex gap-4 text-[11.5px] text-tx3">{LV.map((l) => <span key={l}><b className="text-tx2">{l}</b> {LV_DESC[l]}</span>)}</div>
       <table className="w-full border-separate border-spacing-0 text-[12.5px]">
-        <thead>
-          <tr className="[&>th]:border-b [&>th]:border-line [&>th]:px-2 [&>th]:py-1.5 [&>th]:text-left [&>th]:text-[11.5px] [&>th]:font-medium [&>th]:text-tx3">
-            <th className="w-[110px]">阶段</th><th>检查项</th>
-            {(['L1', 'L2', 'L3'] as const).map((l) => <th key={l} className="w-[72px] !text-center">{l}</th>)}
-          </tr>
-        </thead>
+        <thead><tr className={th}><th>检查项</th>{LV.map((l) => <th key={l} className="w-[64px] !text-center">{l}</th>)}</tr></thead>
         <tbody>
-          {CHECKS.map(([k, g, label]) => {
-            const showG = g !== lastGroup
-            lastGroup = g
-            return (
-              <tr key={k} className="[&>td]:border-b [&>td]:border-line2 [&>td]:px-2 [&>td]:py-1.5">
-                <td className="text-[11.5px] text-tx3">{showG ? g : ''}</td>
-                <td>{label}</td>
-                {(['L1', 'L2', 'L3'] as const).map((l) => {
-                  const v = m[l][k] ?? 'none'
-                  const [txt, cls] = REQ_UI[v]
-                  return (
-                    <td key={l} className="text-center">
-                      <button disabled={!admin} onClick={() => setM({ ...m, [l]: { ...m[l], [k]: NEXT[v] } })} className={cn('h-[20px] w-[46px] rounded-[5px] text-[11px] font-medium', cls, admin && 'hover:opacity-80')}>{txt}</button>
-                    </td>
-                  )
-                })}
-              </tr>
-            )
-          })}
+          {(['G0', 'G1', 'G2'] as const).map((g) => (
+            <Fragment key={g}>
+              <tr><td colSpan={4} className="bg-soft px-2 py-1 text-[11.5px] font-semibold text-tx2">{STAGES[g][0]}<span className="ml-2 font-normal text-tx3">{STAGES[g][1]}</span></td></tr>
+              {(Object.entries(CHECK_CATALOG) as [string, (typeof CHECK_CATALOG)[keyof typeof CHECK_CATALOG]][]).filter(([, c]) => c.gate === g).map(([k, c]) => (
+                <tr key={k} className="[&>td]:border-b [&>td]:border-line2 [&>td]:px-2 [&>td]:py-1.5">
+                  <td>
+                    <div className="font-medium">{c.name}</div>
+                    <div className="text-[11.5px] text-tx3">{c.how}{k === 'ac_auto_ratio' && '（阈值见下方）'}</div>
+                  </td>
+                  {LV.map((l) => <td key={l} className="text-center"><ModeCell disabled={!admin} v={(p.matrix[l][k] ?? 'none') as Req} onChange={(v) => setMode(l, k, v)} /></td>)}
+                </tr>
+              ))}
+              {p.customChecks.map((c, i) => c.gate === g && (
+                <tr key={c.id} className="[&>td]:border-b [&>td]:border-line2 [&>td]:px-2 [&>td]:py-1.5">
+                  <td>
+                    <div className="flex items-center gap-1.5">
+                      <input disabled={!admin} value={c.label} onChange={(e) => setCustom(i, { label: e.target.value })} className="h-6 min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 font-medium outline-none hover:border-line focus:border-tx3" />
+                      <span className="rounded bg-bluebg px-1 text-[10.5px] text-blue">人工</span>
+                      <select disabled={!admin} value={c.confirmBy} onChange={(e) => setCustom(i, { confirmBy: e.target.value as Custom['confirmBy'] })} className="h-6 rounded border border-line bg-panel px-1 text-[11.5px] outline-none">
+                        {Object.entries(CONFIRM_BY).map(([k, l]) => <option key={k} value={k}>{l}确认</option>)}
+                      </select>
+                      {admin && <button title="删除" onClick={() => setP({ ...p, customChecks: p.customChecks.filter((_, j) => j !== i) })} className="text-tx3 hover:text-err"><Trash2 size={12} /></button>}
+                    </div>
+                    <input disabled={!admin} value={c.description} onChange={(e) => setCustom(i, { description: e.target.value })} placeholder="什么情况下算通过" className="mt-0.5 h-6 w-full rounded border border-transparent bg-transparent px-1 text-[11.5px] text-tx3 outline-none hover:border-line focus:border-tx3" />
+                  </td>
+                  {LV.map((l) => <td key={l} className="text-center"><ModeCell disabled={!admin} v={c.levels[l]} onChange={(v) => setCustom(i, { levels: { ...c.levels, [l]: v } })} /></td>)}
+                </tr>
+              ))}
+              {admin && (
+                <tr><td colSpan={4} className="px-2 py-1"><button onClick={() => setP({ ...p, customChecks: [...p.customChecks, { id: `c_${Date.now().toString(36)}`, gate: g, label: g === 'G0' ? '业务方确认' : g === 'G1' ? '安全评审' : '性能基线', description: '', confirmBy: 'admin', levels: { L1: 'none', L2: 'suggested', L3: 'required' } }] })} className="flex items-center gap-1 text-[11.5px] text-tx3 hover:text-tx"><Plus size={11} />添加人工检查项</button></td></tr>
+              )}
+            </Fragment>
+          ))}
         </tbody>
       </table>
-      <div className="mt-4">
-        <Field label="模糊词" hint="出现在业务规则中会被标记，需要改成可验证的表述。用顿号或逗号分隔">
-          <Textarea disabled={!admin} rows={2} value={words} onChange={(e) => setWords(e.target.value)} />
+      <div className="mt-5 grid grid-cols-[1fr_1fr] gap-5">
+        <Field label="可自动验证比例阈值" hint="api / e2e / unit 方式的验收标准占比">
+          <div className="flex gap-2">
+            {LV.map((l) => (
+              <label key={l} className="flex items-center gap-1 text-[12px] text-tx2">
+                {l}
+                <input disabled={!admin} type="number" min={0} max={100} step={5} value={Math.round(p.autoRatio[l] * 100)} onChange={(e) => setP({ ...p, autoRatio: { ...p.autoRatio, [l]: Math.min(100, Math.max(0, Number(e.target.value))) / 100 } })} className="h-7 w-[56px] rounded-md border border-line bg-panel px-1.5 text-right text-[12.5px] outline-none focus:border-tx3" />%
+              </label>
+            ))}
+          </div>
+        </Field>
+        <Field label="门禁豁免" hint="关闭后只能通过修改产物让检查项通过">
+          <label className="flex items-center gap-2 text-[12.5px]"><Switch checked={p.allowWaiver} disabled={!admin} onChange={(v) => setP({ ...p, allowWaiver: v })} />允许管理员填写原因后豁免未通过项</label>
         </Field>
       </div>
-      {admin && <div className="flex items-center gap-2"><Button variant="primary" onClick={save}>保存门禁规则</Button>{msg && <span className="text-[12px] text-ok">{msg}</span>}</div>}
+      <Field label="模糊词表" hint="规则中出现这些词时「无模糊词」检查不通过，需要改成可验证的表述">
+        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-line p-1.5">
+          {p.vagueWords.map((w) => (
+            <span key={w} className="inline-flex items-center gap-1 rounded-md bg-chip px-1.5 py-0.5 text-[12px]">{w}{admin && <button onClick={() => setP({ ...p, vagueWords: p.vagueWords.filter((x) => x !== w) })} className="text-tx3 hover:text-tx">×</button>}</span>
+          ))}
+          {admin && <input value={word} onChange={(e) => setWord(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && word.trim()) { e.preventDefault(); setP({ ...p, vagueWords: [...new Set([...p.vagueWords, ...word.split(/[、,，\s]+/).filter(Boolean)])] }); setWord('') } }} placeholder="输入后回车添加" className="h-6 min-w-[120px] flex-1 bg-transparent px-1 text-[12px] outline-none" />}
+        </div>
+      </Field>
+      {admin && (
+        <div className="flex items-center gap-2">
+          <Button variant="primary" disabled={!dirty} onClick={save}>保存门禁规则</Button>
+          {dirty && <Button onClick={() => setP(q.data!)}>放弃修改</Button>}
+          {msg && <span className={cn('text-[12px]', msg[1] ? 'text-ok' : 'text-err')}>{msg[0]}</span>}
+        </div>
+      )}
     </Section>
   )
 }
@@ -163,7 +205,7 @@ function Danger({ pid, name }: { pid: string; name: string }) {
   const nav = useNavigate()
   const leave = async () => {
     await qc.invalidateQueries({ queryKey: ['projects'] })
-    nav('/')
+    nav('/app')
   }
   const archive = async () => {
     if (!confirm(`归档「${name}」？归档后不再出现在项目列表，数据保留。`)) return
