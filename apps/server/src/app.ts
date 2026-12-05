@@ -7,6 +7,7 @@ import { projectRoutes } from './routes/projects.js'
 import { reqRoutes } from './routes/reqs.js'
 import { internalRoutes } from './routes/internal.js'
 import { adminRoutes, implHookRoutes } from './routes/admin.js'
+import { meRoutes } from './routes/me.js'
 
 export function createApp(deps: Deps) {
   const app = new Hono<AppEnv>()
@@ -20,5 +21,6 @@ export function createApp(deps: Deps) {
   app.route('/api/projects', projectRoutes(deps))
   app.route('/api/projects/:pid', reqRoutes(deps))
   app.route('/api/projects/:pid', adminRoutes(deps))
+  app.route('/api/me', meRoutes(deps))
   return app
 }

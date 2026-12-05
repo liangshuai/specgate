@@ -1,4 +1,4 @@
-import { fauxAssistantMessage, fauxText, fauxToolCall, type AssistantMessage } from '@mariozechner/pi-ai'
+import { fauxAssistantMessage, fauxText, fauxToolCall, type AssistantMessage, type FauxResponseStep } from '@mariozechner/pi-ai'
 import type { AgentConfigDTO, ArtifactsJSON, ProposalOp, RequirementDTO } from '@specgate/shared'
 import type { AgentJob, SplitCandidate } from './host.js'
 
@@ -87,5 +87,21 @@ export function fauxSplitPlan(feature: { name: string; goal: string; scope: stri
   return [
     fauxAssistantMessage([fauxText(`按特性范围拆成 ${items.length} 个可独立验收的需求。`), fauxToolCall('submit_split', { items })], { stopReason: 'toolUse' }),
     fauxAssistantMessage(fauxText('已提交拆分结果。')),
+  ]
+}
+
+/** 模拟模型的频道问答：用问题里的关键词检索知识库，再根据检索结果作答 */
+export function fauxChannelPlan(question: string): FauxResponseStep[] {
+  const q = clean(question).replace(/[？?。！!，,]/g, ' ').trim()
+  const key = q.split(/\s+/).sort((a, b) => b.length - a.length)[0]?.slice(0, 8) || q.slice(0, 8)
+  return [
+    fauxAssistantMessage([fauxToolCall('search_kb', { query: key })], { stopReason: 'toolUse' }),
+    (ctx) => {
+      const last = [...ctx.messages].reverse().find((m) => m.role === 'toolResult') as { content?: { type: string; text?: string }[] } | undefined
+      const hit = last?.content?.find((c) => c.type === 'text')?.text ?? ''
+      if (!hit || hit.startsWith('没有找到')) return fauxAssistantMessage(fauxText(`知识库里没有找到和「${key}」相关的内容。建议在知识库补充对应规范，或在需求空间里讨论确认。`))
+      const lines = hit.split('\n').slice(0, 3).map((l) => '· ' + l.replace(/^\[[^\]]+\]\s*/, ''))
+      return fauxAssistantMessage(fauxText(`在知识库里找到以下相关内容：\n${lines.join('\n')}`))
+    },
   ]
 }

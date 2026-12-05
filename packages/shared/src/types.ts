@@ -24,8 +24,8 @@ export const REQ_STATUS_LABEL: Record<ReqStatus, string> = {
 export type Priority = 'P0' | 'P1' | 'P2'
 export type Level = 'L1' | 'L2' | 'L3'
 export type ArtifactKey = 'spec' | 'tech' | 'ac' | 'questions'
-export type SignoffKey = 'spec' | 'tech' | 'ac' | 'ux'
-export type MemberRole = 'product' | 'dev' | 'test' | 'biz' | 'architect'
+export type SignoffKey = 'spec' | 'tech' | 'ac' | 'ux' | 'design'
+export type MemberRole = 'product' | 'dev' | 'test' | 'design' | 'biz' | 'architect'
 export type MemberPerm = 'admin' | 'member' | 'readonly'
 
 export interface UserDTO {
@@ -59,7 +59,7 @@ export interface AgentConfigDTO {
   projectId: string
   name: string
   role: string
-  roleKey: 'pm' | 'dev' | 'test' | 'custom'
+  roleKey: 'pm' | 'dev' | 'test' | 'design' | 'custom'
   color: string
   owns: ArtifactKey[]
   modelId: string
@@ -78,7 +78,7 @@ export interface FeatureDTO {
   goal: string
   scope: string
   metric: string
-  status: 'planning' | 'active' | 'done'
+  status: 'planning' | 'active' | 'done' | 'closed'
   iteration: string | null
 }
 
@@ -127,7 +127,38 @@ export interface MessageDTO {
   attachments: AttachmentDTO[]
   proposalIds: string[]
   agentRunId: string | null
+  replyTo: { id: string; authorName: string; excerpt: string } | null
+  kbRefs: { id: string; name: string; category: string }[]
   createdAt: number
+}
+
+export interface ChannelDTO {
+  id: string
+  name: string
+  description: string
+  createdBy: string | null
+  archivedAt: number | null
+  createdAt: number
+}
+
+export interface IterationDTO {
+  id: string
+  projectId: string
+  name: string
+  goal: string
+  startDate: string | null
+  endDate: string | null
+  status: 'planned' | 'active' | 'closed'
+  createdAt: number
+}
+
+export interface SkillDTO {
+  id: string
+  name: string
+  description: string
+  content: string
+  createdAt: number
+  updatedAt: number
 }
 
 export interface SourceRef {
@@ -162,7 +193,12 @@ export interface GateItem {
   label: string
   passed: boolean
   requirement: 'required' | 'suggested' | 'none'
-  target: { tab: 'spec' | 'tech' | 'ac' | 'qs'; id?: string }
+  target: { tab: 'spec' | 'tech' | 'ac' | 'qs' | 'design'; id?: string }
+  /** auto：按产物自动判断；manual：由指定签核人人工确认 */
+  kind?: 'auto' | 'manual'
+  confirmBy?: SignoffKey | 'admin'
+  waived?: { by: string; reason: string; at: number } | null
+  confirmed?: { by: string; at: number } | null
 }
 
 export interface GateStateDTO {
@@ -196,8 +232,24 @@ export interface ArtifactSummary {
   techKeys: string[]
   backgroundFilled: boolean
   outOfScopeFilled: boolean
+  designs?: { id: string; status: DesignStatus; ruleIds: string[]; versions: number }[]
   /** 每个产物的内容哈希，变化时撤销对应签核 */
-  hashes: Record<ArtifactKey, string>
+  hashes: Record<ArtifactKey, string> & { design?: string }
+}
+
+export type DesignKind = 'flow' | 'wireframe' | 'visual' | 'prototype'
+export type DesignStatus = 'draft' | 'review' | 'final'
+export interface DesignJSON {
+  id: string
+  no: number | null
+  title: string
+  kind: DesignKind
+  status: DesignStatus
+  ruleIds: string[]
+  link: string
+  notes: string
+  versions: { id: string; attId: string; name: string; w: number; h: number; by: string; at: number; note: string }[]
+  pins: { id: string; no: number; versionId: string; x: number; y: number; text: string; by: string; resolved: boolean; at: number }[]
 }
 
 export type AcMethod = 'api' | 'e2e' | 'unit' | 'manual'
@@ -224,4 +276,5 @@ export interface ArtifactsJSON {
   }[]
   uxChecks: { id: string; text: string }[]
   questions: { id: string; no: number | null; text: string; status: 'open' | 'closed'; conclusion: string; ruleIds: string[] }[]
+  designs: DesignJSON[]
 }

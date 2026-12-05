@@ -35,6 +35,25 @@ export interface AgentHost {
   readKbDoc(projectId: string, docId: string, offset: number): Promise<string>
   getFeature(featureId: string): Promise<FeatureDTO & { requirements: string[] }>
   saveSplitCandidates(runId: string, items: SplitCandidate[]): Promise<void>
+  /** 智能体挂载的技能（项目内维护的指令包） */
+  listSkills(projectId: string, ids: string[]): Promise<SkillDef[]>
+  listChannelMessages(channelId: string, limit: number): Promise<MessageDTO[]>
+  postChannelMessage(input: { channelId: string; agentId: string; runId: string; messageId: string; body: string }): Promise<MessageDTO>
+  /** 代码库与历史规约 */
+  searchCode(projectId: string, query: string, repoIds: string[]): Promise<{ repoId: string; repo: string; path: string; snippet: string }[]>
+  listCodeFiles(projectId: string, repoId: string, prefix: string): Promise<string[]>
+  readCode(projectId: string, repoId: string, path: string): Promise<string>
+  searchSpecs(projectId: string, query: string): Promise<{ number: number; title: string; statusLabel: string; snippet: string }[]>
+  readSpec(projectId: string, num: number): Promise<string>
+  /** 需求挂载的参考资料（知识库、历史规约、代码库） */
+  getReqRefs(reqId: string): Promise<{ text: string; repoIds: string[] }>
+}
+
+export interface SkillDef {
+  id: string
+  name: string
+  description: string
+  content: string
 }
 
 export interface SplitCandidate {
@@ -44,7 +63,7 @@ export interface SplitCandidate {
   priority: 'P0' | 'P1' | 'P2'
 }
 
-export type Trigger = 'discussion_started' | 'mention' | 'proposal_accepted' | 'gate_handoff' | 'feature_split' | 'manual'
+export type Trigger = 'discussion_started' | 'mention' | 'proposal_accepted' | 'gate_handoff' | 'feature_split' | 'channel_qa' | 'manual'
 
 export interface AgentJob {
   id: string
@@ -52,5 +71,5 @@ export interface AgentJob {
   reqId: string
   agentId: string
   trigger: Trigger
-  input: { messageId?: string; text?: string; attachments?: string; authorName?: string; proposalId?: string; featureId?: string }
+  input: { messageId?: string; text?: string; attachments?: string; kbText?: string; channelId?: string; channelName?: string; replyText?: string; authorName?: string; proposalId?: string; featureId?: string }
 }

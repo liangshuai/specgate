@@ -33,6 +33,7 @@ export const baseEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   DATABASE_PATH: z.string().default('./data/specgate.db'),
   UPLOAD_DIR: z.string().default('./data/uploads'),
+  REPO_DIR: z.string().default('./data/repos'),
   SERVER_PORT: z.coerce.number().default(8787),
   COLLAB_PORT: z.coerce.number().default(8788),
   COLLAB_INTERNAL_URL: z.string().default('http://127.0.0.1:8788'),
@@ -68,6 +69,7 @@ export function loadEnv(overrides: Record<string, string | undefined> = {}): Env
   const root = repoRoot()
   if (env.DATABASE_PATH !== ':memory:') env.DATABASE_PATH = resolve(root, env.DATABASE_PATH)
   env.UPLOAD_DIR = resolve(root, env.UPLOAD_DIR)
+  env.REPO_DIR = resolve(root, env.REPO_DIR)
   return env
 }
 export * from './jwt.js'

@@ -10,6 +10,9 @@ export type DomainEvent =
   | { type: 'agent.run.finished'; topic: Topic; run: AgentRunDTO }
   | { type: 'agent.delta'; topic: Topic; runId: string; messageId: string; agentId: string; delta: string }
   | { type: 'agent.tool'; topic: Topic; runId: string; agentId: string; tool: string; phase: 'start' | 'end' }
+  | { type: 'channels.changed'; topic: Topic }
+  | { type: 'repos.changed'; topic: Topic }
+  | { type: 'refs.changed'; topic: Topic }
   | { type: 'proposal.created'; topic: Topic; proposal: ProposalDTO }
   | { type: 'proposal.updated'; topic: Topic; proposal: ProposalDTO }
   | { type: 'gate.updated'; topic: Topic; reqId: string; gate: GateStateDTO }

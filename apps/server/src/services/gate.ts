@@ -1,5 +1,5 @@
-import { artifactSummaries, eq, and, isNull, gateStates, gateRules, requirements, signoffs } from '@specgate/db'
-import { computeGate, transition, type GateRuleMatrix } from '@specgate/domain'
+import { artifactSummaries, eq, and, isNull, gateOverrides, gateStates, gateRules, requirements, signoffs, users, inArray } from '@specgate/db'
+import { computeGate, transition, type CustomCheck, type GateRuleMatrix } from '@specgate/domain'
 import type { ArtifactSummary, DomainEvent, SignoffKey } from '@specgate/shared'
 import type { Deps } from '../deps.js'
 import { mustReq, toReq } from './core.js'
@@ -21,7 +21,7 @@ export function revokeStaleSignoffs(deps: Deps, reqId: string, summary: Artifact
   const revoked: SignoffKey[] = []
   for (const s of validSignoffs(deps, reqId)) {
     const key = s.artifact === 'ux' ? 'ac' : s.artifact
-    if (summary.hashes[key] !== s.contentHash) {
+    if ((summary.hashes[key] ?? '') !== s.contentHash) {
       deps.db.update(signoffs).set({ revokedAt: deps.clock() }).where(eq(signoffs.id, s.id)).run()
       revoked.push(s.artifact)
     }
@@ -36,7 +36,20 @@ export function recomputeGate(deps: Deps, reqId: string): DomainEvent[] {
   const signed: Partial<Record<SignoffKey, boolean>> = {}
   for (const s of validSignoffs(deps, reqId)) signed[s.artifact] = true
   const custom = deps.db.select().from(gateRules).where(eq(gateRules.projectId, req.projectId)).get()
-  const g = computeGate({ reqId, level: req.level, summary, signed, now: deps.clock(), ...(custom ? { rules: custom.matrix as GateRuleMatrix, vagueWords: custom.vagueWords } : {}) })
+  const ovs = deps.db.select().from(gateOverrides).where(and(eq(gateOverrides.reqId, reqId), isNull(gateOverrides.revokedAt))).all()
+  const names = ovs.length ? deps.db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, ovs.map((o) => o.userId))).all() : []
+  const overrides = (custom?.allowWaiver === false ? ovs.filter((o) => o.kind === 'confirm') : ovs).map((o) => ({ key: o.key, kind: o.kind, by: names.find((n) => n.id === o.userId)?.name ?? '成员', reason: o.reason, at: o.createdAt }))
+  const g = computeGate({
+    reqId,
+    level: req.level,
+    summary,
+    signed,
+    now: deps.clock(),
+    overrides,
+    ...(custom
+      ? { rules: custom.matrix as GateRuleMatrix, vagueWords: custom.vagueWords, autoRatio: custom.autoRatio ?? undefined, customChecks: (custom.customChecks as CustomCheck[] | null) ?? [] }
+      : {}),
+  })
   deps.db
     .insert(gateStates)
     .values({ reqId, items: g.items, ready: g.ready, total: g.total, blocking: g.blocking, passed: g.passed, updatedAt: g.updatedAt })

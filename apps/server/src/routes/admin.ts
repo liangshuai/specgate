@@ -12,11 +12,15 @@ import * as kb from '../services/kb.js'
 import * as split from '../services/split.js'
 import * as versions from '../services/versions.js'
 import * as delivery from '../services/delivery.js'
+import * as ws from '../services/workspace.js'
+import * as repoSvc from '../services/repos.js'
+import * as specSvc from '../services/specs.js'
+import * as ov from '../services/overrides.js'
 
 const pidOf = (c: { req: { param: (k: string) => string | undefined } }) => c.req.param('pid')!
-const RoleZ = z.enum(['product', 'dev', 'test', 'biz', 'architect'])
+const RoleZ = z.enum(['product', 'dev', 'test', 'design', 'biz', 'architect'])
 const PermZ = z.enum(['admin', 'member', 'readonly'])
-const SignZ = z.enum(['spec', 'tech', 'ac', 'ux']).nullable()
+const SignZ = z.enum(['spec', 'tech', 'ac', 'ux', 'design']).nullable()
 
 /** 以 /api/projects/:pid 为前缀：成员、智能体、设置、知识库、附件、特性拆分、版本、交付验收 */
 export function adminRoutes(deps: Deps) {
@@ -61,7 +65,7 @@ export function adminRoutes(deps: Deps) {
   const AgentZ = z.object({
     name: z.string().min(1).max(30),
     role: z.string().max(30).optional(),
-    roleKey: z.enum(['pm', 'dev', 'test', 'custom']),
+    roleKey: z.enum(['pm', 'dev', 'test', 'design', 'custom']),
     color: z.string().optional(),
     owns: z.array(z.enum(['spec', 'tech', 'ac', 'questions'])).optional(),
     modelId: z.string().optional(),
@@ -106,10 +110,192 @@ export function adminRoutes(deps: Deps) {
   r.get('/gate-rules', (c) => c.json(settings.getGateRules(deps, pidOf(c))))
   r.put('/gate-rules', async (c) => {
     requirePerm(c, 'project.admin')
-    const Lv = z.record(z.string(), z.enum(['required', 'suggested', 'none']))
-    const body = z.object({ matrix: z.object({ L1: Lv, L2: Lv, L3: Lv }), vagueWords: z.array(z.string().min(1)).max(100) }).parse(await c.req.json())
+    const Mode = z.enum(['required', 'suggested', 'none'])
+    const Lv = z.record(z.string(), Mode)
+    const body = z
+      .object({
+        matrix: z.object({ L1: Lv, L2: Lv, L3: Lv }),
+        vagueWords: z.array(z.string().min(1)).max(100),
+        autoRatio: z.object({ L1: z.number().min(0).max(1), L2: z.number().min(0).max(1), L3: z.number().min(0).max(1) }),
+        customChecks: z
+          .array(z.object({ id: z.string().min(1), gate: z.enum(['G0', 'G1', 'G2']), label: z.string().min(1).max(40), description: z.string().max(300).default(''), confirmBy: z.enum(['spec', 'tech', 'ac', 'ux', 'design', 'admin']), levels: z.object({ L1: Mode, L2: Mode, L3: Mode }) }))
+          .max(30),
+        allowWaiver: z.boolean(),
+      })
+      .parse(await c.req.json())
     settings.saveGateRules(deps, pidOf(c), body as never)
     return c.json(settings.getGateRules(deps, pidOf(c)))
+  })
+  r.post('/reqs/:num/gate/overrides', async (c) => {
+    const body = z.object({ key: z.string().min(1), kind: z.enum(['waive', 'confirm']), reason: z.string().max(500).default('') }).parse(await c.req.json())
+    await ov.setOverride(deps, c.get('user').id, reqOf(c).id, body)
+    return c.json({ ok: true })
+  })
+  r.delete('/reqs/:num/gate/overrides/:key', async (c) => {
+    await ov.revokeOverride(deps, c.get('user').id, reqOf(c).id, c.req.param('key'))
+    return c.json({ ok: true })
+  })
+
+  /* 技能 */
+  const SkillZ = z.object({ name: z.string().min(1).max(40), description: z.string().max(300).default(''), content: z.string().max(50_000).default('') })
+  r.get('/skills', (c) => c.json({ skills: ws.listSkills(deps, pidOf(c)) }))
+  r.post('/skills', async (c) => {
+    requirePerm(c, 'project.admin')
+    const ct = c.req.header('content-type') ?? ''
+    if (ct.includes('multipart')) {
+      const f = (await c.req.formData()).get('file')
+      if (!(f instanceof File)) throw new DomainError('VALIDATION', '请选择 SKILL.md 文件')
+      const parsed = ws.parseSkillMd(await f.text())
+      return c.json({ skill: ws.saveSkill(deps, c.get('user').id, pidOf(c), { ...parsed, name: parsed.name || f.name.replace(/\.md$/i, '') }) }, 201)
+    }
+    return c.json({ skill: ws.saveSkill(deps, c.get('user').id, pidOf(c), SkillZ.parse(await c.req.json())) }, 201)
+  })
+  r.put('/skills/:sid', async (c) => {
+    requirePerm(c, 'project.admin')
+    return c.json({ skill: ws.saveSkill(deps, c.get('user').id, pidOf(c), { id: c.req.param('sid'), ...SkillZ.parse(await c.req.json()) }) })
+  })
+  r.delete('/skills/:sid', (c) => {
+    requirePerm(c, 'project.admin')
+    ws.deleteSkill(deps, pidOf(c), c.req.param('sid'))
+    return c.json({ ok: true })
+  })
+
+  /* 迭代 */
+  const IterZ = z.object({ name: z.string().min(1).max(30), goal: z.string().max(300).default(''), startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().default(null), endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().default(null), status: z.enum(['planned', 'active', 'closed']).optional() })
+  r.get('/iterations', (c) => c.json({ iterations: ws.listIterations(deps, pidOf(c)) }))
+  r.post('/iterations', async (c) => {
+    requirePerm(c, 'req.write')
+    return c.json({ iteration: ws.saveIteration(deps, pidOf(c), IterZ.parse(await c.req.json())) }, 201)
+  })
+  r.put('/iterations/:iid', async (c) => {
+    requirePerm(c, 'req.write')
+    return c.json({ iteration: ws.saveIteration(deps, pidOf(c), { id: c.req.param('iid'), ...IterZ.parse(await c.req.json()) }) })
+  })
+  r.delete('/iterations/:iid', async (c) => {
+    requirePerm(c, 'project.admin')
+    const { moveTo } = z.object({ moveTo: z.string().nullable().default(null) }).parse(await c.req.json().catch(() => ({})))
+    ws.deleteIteration(deps, pidOf(c), c.req.param('iid'), moveTo)
+    return c.json({ ok: true })
+  })
+
+  /* 知识库分类 */
+  r.get('/kb-categories', (c) => c.json({ categories: ws.listCategories(deps, pidOf(c)) }))
+  r.post('/kb-categories', async (c) => {
+    requirePerm(c, 'project.admin')
+    ws.saveCategory(deps, pidOf(c), z.object({ name: z.string().min(1).max(20), description: z.string().max(200).default(''), sort: z.number().int().optional() }).parse(await c.req.json()))
+    return c.json({ categories: ws.listCategories(deps, pidOf(c)) }, 201)
+  })
+  r.put('/kb-categories/:cid', async (c) => {
+    requirePerm(c, 'project.admin')
+    ws.saveCategory(deps, pidOf(c), { id: c.req.param('cid'), ...z.object({ name: z.string().min(1).max(20), description: z.string().max(200).optional(), sort: z.number().int().optional() }).parse(await c.req.json()) })
+    return c.json({ categories: ws.listCategories(deps, pidOf(c)) })
+  })
+  r.delete('/kb-categories/:cid', async (c) => {
+    requirePerm(c, 'project.admin')
+    const { moveTo } = z.object({ moveTo: z.string().min(1).default('未分类') }).parse(await c.req.json().catch(() => ({})))
+    ws.deleteCategory(deps, pidOf(c), c.req.param('cid'), moveTo)
+    return c.json({ categories: ws.listCategories(deps, pidOf(c)) })
+  })
+  r.patch('/kb/:did', async (c) => {
+    requirePerm(c, 'req.write')
+    const body = z.object({ category: z.string().min(1).optional(), name: z.string().min(1).optional() }).parse(await c.req.json())
+    kb.getKbDoc(deps, pidOf(c), c.req.param('did'))
+    if (body.category) ws.ensureCategory(deps, pidOf(c), body.category)
+    deps.db.$client.prepare(`UPDATE kb_docs SET ${Object.keys(body).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...Object.values(body), c.req.param('did'))
+    return c.json({ ok: true })
+  })
+
+  /* 频道 */
+  r.get('/channels', (c) => c.json({ channels: ws.listChannels(deps, pidOf(c)) }))
+  r.post('/channels', async (c) => {
+    requirePerm(c, 'req.write')
+    const body = z.object({ name: z.string().min(1), description: z.string().max(200).default('') }).parse(await c.req.json())
+    return c.json({ channel: ws.createChannel(deps, c.get('user').id, pidOf(c), body) }, 201)
+  })
+  r.patch('/channels/:cid', async (c) => {
+    const body = z.object({ name: z.string().optional(), description: z.string().max(200).optional(), archived: z.boolean().optional() }).parse(await c.req.json())
+    return c.json({ channel: ws.updateChannel(deps, c.get('user').id, pidOf(c), c.req.param('cid'), body) })
+  })
+  r.delete('/channels/:cid', (c) => {
+    ws.deleteChannel(deps, c.get('user').id, pidOf(c), c.req.param('cid'))
+    return c.json({ ok: true })
+  })
+  r.post('/messages/:mid/to-requirement', async (c) => {
+    requirePerm(c, 'req.write')
+    const body = z.object({ title: z.string().min(1).max(120), featureId: z.string().nullable().optional(), priority: z.enum(['P0', 'P1', 'P2']).optional(), level: z.enum(['L1', 'L2', 'L3']).optional() }).parse(await c.req.json())
+    return c.json({ requirement: ws.messageToRequirement(deps, c.get('user').id, pidOf(c), c.req.param('mid'), body) }, 201)
+  })
+
+  /* 需求编辑、状态、参与者、参考资料、手动运行智能体 */
+  r.patch('/reqs/:num', async (c) => {
+    requirePerm(c, 'req.write')
+    const body = z
+      .object({ title: z.string().min(1).max(120).optional(), description: z.string().max(10_000).optional(), priority: z.enum(['P0', 'P1', 'P2']).optional(), level: z.enum(['L1', 'L2', 'L3']).optional(), iteration: z.string().nullable().optional(), featureId: z.string().nullable().optional(), ownerId: z.string().nullable().optional() })
+      .parse(await c.req.json())
+    return c.json({ requirement: ws.updateRequirement(deps, c.get('user').id, reqOf(c).id, body) })
+  })
+  r.post('/reqs/:num/status', async (c) => {
+    const body = z.object({ action: z.enum(['cancel', 'reopen', 'shelve', 'force_done']), reason: z.string().max(500).default('') }).parse(await c.req.json())
+    return c.json({ requirement: await ws.changeStatus(deps, c.get('user').id, reqOf(c).id, body.action, body.reason) })
+  })
+  r.get('/reqs/:num/participants', (c) => c.json(ws.participants(deps, reqOf(c).id)))
+  r.post('/reqs/:num/agents/:aid/run', async (c) => {
+    requirePerm(c, 'req.write')
+    const { text } = z.object({ text: z.string().max(2000).default('') }).parse(await c.req.json().catch(() => ({})))
+    return c.json({ runId: ws.runAgentManually(deps, c.get('user').id, reqOf(c).id, c.req.param('aid'), text) }, 202)
+  })
+  r.get('/reqs/:num/refs', (c) => c.json({ refs: specSvc.listRefs(deps, reqOf(c).id) }))
+  r.post('/reqs/:num/refs', async (c) => {
+    requirePerm(c, 'req.write')
+    const body = z.object({ kind: z.enum(['kb', 'spec', 'repo']), refId: z.string().min(1), note: z.string().max(200).default('') }).parse(await c.req.json())
+    specSvc.addRef(deps, c.get('user').id, reqOf(c).id, body)
+    return c.json({ refs: specSvc.listRefs(deps, reqOf(c).id) }, 201)
+  })
+  r.delete('/reqs/:num/refs/:kind/:refId', (c) => {
+    requirePerm(c, 'req.write')
+    specSvc.removeRef(deps, reqOf(c).id, c.req.param('kind') as 'kb', c.req.param('refId'))
+    return c.json({ refs: specSvc.listRefs(deps, reqOf(c).id) })
+  })
+
+  /* 历史规约 */
+  r.get('/specs', (c) => c.json({ specs: specSvc.listSpecs(deps, pidOf(c), c.req.query('q') ?? '') }))
+  r.get('/specs/:num', (c) => c.json(specSvc.readSpec(deps, pidOf(c), Number(c.req.param('num')), c.req.query('v') ? Number(c.req.query('v')) : undefined)))
+
+  /* 代码库 */
+  const RepoZ = z.object({ name: z.string().min(1).max(40), url: z.string().min(1).max(400), branch: z.string().min(1).max(100).default('main'), description: z.string().max(300).default('') })
+  r.get('/repos', (c) => c.json({ repos: repoSvc.listRepos(deps, pidOf(c)) }))
+  r.post('/repos', async (c) => {
+    requirePerm(c, 'project.admin')
+    return c.json({ repo: repoSvc.addRepo(deps, pidOf(c), RepoZ.parse(await c.req.json())) }, 201)
+  })
+  r.patch('/repos/:rid', async (c) => {
+    requirePerm(c, 'project.admin')
+    return c.json({ repo: repoSvc.updateRepo(deps, pidOf(c), c.req.param('rid'), RepoZ.partial().parse(await c.req.json())) })
+  })
+  r.delete('/repos/:rid', (c) => {
+    requirePerm(c, 'project.admin')
+    repoSvc.deleteRepo(deps, pidOf(c), c.req.param('rid'))
+    return c.json({ ok: true })
+  })
+  r.post('/repos/:rid/sync', (c) => {
+    requirePerm(c, 'req.write')
+    void repoSvc.syncRepo(deps, c.req.param('rid'))
+    return c.json({ ok: true }, 202)
+  })
+  r.get('/repos/:rid/tree', (c) => c.json({ files: repoSvc.repoTree(deps, pidOf(c), c.req.param('rid')) }))
+  r.get('/repos/:rid/file', (c) => c.json({ content: repoSvc.readRepoFile(deps, pidOf(c), c.req.param('rid'), c.req.query('path') ?? '') }))
+  r.get('/code-search', (c) => c.json({ results: repoSvc.searchCode(deps, pidOf(c), c.req.query('q') ?? '', c.req.query('repo') ? [c.req.query('repo')!] : [], 40) }))
+
+  /* 智能体运行 */
+  r.get('/runs', (c) => c.json({ runs: ws.listRuns(deps, pidOf(c), { status: c.req.query('status'), agentId: c.req.query('agent'), limit: Math.min(200, Number(c.req.query('limit') ?? 80)) }) }))
+  r.post('/runs/:rid/cancel', (c) => {
+    requirePerm(c, 'req.write')
+    ws.cancelRun(deps, pidOf(c), c.req.param('rid'))
+    return c.json({ ok: true })
+  })
+  r.post('/runs/:rid/retry', (c) => {
+    requirePerm(c, 'req.write')
+    return c.json({ runId: ws.retryRun(deps, pidOf(c), c.req.param('rid')) }, 202)
   })
 
   /* 知识库 */

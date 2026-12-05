@@ -4,6 +4,7 @@ import { and, attachments, desc, eq, kbDocs } from '@specgate/db'
 import { DomainError } from '@specgate/shared'
 import type { Deps } from '../deps.js'
 import { id } from './core.js'
+import { ensureCategory } from './workspace.js'
 
 export const MAX_UPLOAD = 20 * 1024 * 1024
 const TEXT_EXT = new Set(['.md', '.txt', '.csv', '.json', '.yaml', '.yml', '.log', '.sql', '.ts', '.js', '.java', '.py', '.xml', '.html'])
@@ -41,6 +42,7 @@ export async function uploadKbDoc(deps: Deps, userId: string, projectId: string,
   if (file.size > MAX_UPLOAD) throw new DomainError('VALIDATION', '文件不能超过 20 MB')
   const buf = Buffer.from(await file.arrayBuffer())
   const did = id()
+  ensureCategory(deps, projectId, category || '未分类')
   const path = saveFile(deps, projectId, `kb_${did}`, buf)
   const text = await extractText(file.name, buf)
   deps.db
@@ -52,6 +54,7 @@ export async function uploadKbDoc(deps: Deps, userId: string, projectId: string,
 
 export function addKbText(deps: Deps, userId: string, projectId: string, input: { name: string; category: string; text: string }) {
   const did = id()
+  ensureCategory(deps, projectId, input.category)
   deps.db.insert(kbDocs).values({ id: did, projectId, category: input.category, name: input.name, mime: 'text/markdown', size: Buffer.byteLength(input.text), path: null, contentText: input.text, status: 'ready', uploadedBy: userId, createdAt: deps.clock() }).run()
   return deps.db.select().from(kbDocs).where(eq(kbDocs.id, did)).get()!
 }

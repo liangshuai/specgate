@@ -1,11 +1,13 @@
 import { buildModels, runJob, Scheduler, type AgentHost, type AgentJob, type JobQueue, type RunResult, type Trigger } from '@specgate/agent'
-import { agentRuns, and, eq, features, messages, projects, proposals, desc, requirements } from '@specgate/db'
+import { agentRunEvents, agentRuns, and, channels, eq, features, inArray, messages, projects, proposals, desc, requirements, skills } from '@specgate/db'
 import type { AgentRunDTO, DomainEvent } from '@specgate/shared'
 import type { Deps } from '../deps.js'
 import { id, mustReq, reqChannel, toAgent, toMessages, toProposal, toReq } from './core.js'
 import { createProposal } from './proposal.js'
 import { agentById, insertMessage, messageEvent } from './message.js'
 import { getKbDoc, searchKb } from './kb.js'
+import { readRepoFile, repoTree, searchCode } from './repos.js'
+import { listSpecs, readSpec, refsForAgent } from './specs.js'
 
 function runDTO(deps: Deps, r: typeof agentRuns.$inferSelect): AgentRunDTO {
   return { id: r.id, reqId: r.reqId, agentId: r.agentId, agentName: agentById(deps, r.agentId)?.name ?? '智能体', trigger: r.trigger, status: r.status, error: r.error, createdAt: r.createdAt }
@@ -31,7 +33,29 @@ export function makeHost(deps: Deps): AgentHost {
       deps.bus.publish(messageEvent(msg))
       return msg
     },
-    emit: (e) => deps.bus.publish(e),
+    emit: (e) => {
+      deps.bus.publish(e)
+      // 工具调用记为运行步骤，并广播到项目主题供「智能体动态」页使用
+      if (e.type === 'agent.tool') {
+        deps.db.insert(agentRunEvents).values({ runId: e.runId, type: `tool.${e.phase}`, data: { tool: e.tool }, createdAt: deps.clock() }).run()
+        const run = deps.db.select({ p: agentRuns.projectId }).from(agentRuns).where(eq(agentRuns.id, e.runId)).get()
+        if (run) deps.bus.publish({ ...e, topic: `project:${run.p}` })
+      }
+    },
+    searchCode: async (pid, q, ids) => searchCode(deps, pid, q, ids),
+    listCodeFiles: async (pid, rid, prefix) => repoTree(deps, pid, rid).map((f) => f.path).filter((p) => p.startsWith(prefix)).slice(0, 200),
+    readCode: async (pid, rid, path) => readRepoFile(deps, pid, rid, path),
+    searchSpecs: async (pid, q) => listSpecs(deps, pid, q, 8),
+    readSpec: async (pid, n) => readSpec(deps, pid, n).markdown,
+    getReqRefs: async (rid) => refsForAgent(deps, rid),
+    listSkills: async (pid, ids) => (ids.length ? deps.db.select().from(skills).where(and(eq(skills.projectId, pid), inArray(skills.id, ids))).all() : []),
+    listChannelMessages: async (cid, limit) => toMessages(deps.db, deps.db.select().from(messages).where(eq(messages.channelId, cid)).orderBy(desc(messages.createdAt)).limit(limit).all().reverse()),
+    postChannelMessage: async (m) => {
+      const ch = deps.db.select().from(channels).where(eq(channels.id, m.channelId)).get()!
+      const msg = insertMessage(deps, { id: m.messageId, channelId: ch.id, authorKind: 'agent', authorId: m.agentId, body: m.body, agentRunId: m.runId })
+      deps.bus.publish(messageEvent(msg))
+      return msg
+    },
     searchKb: async (pid, q) => searchKb(deps, pid, q).map(({ id, name, snippet }) => ({ id, name, snippet })),
     readKbDoc: async (pid, docId, offset) => getKbDoc(deps, pid, docId).contentText.slice(offset, offset + 4000),
     getFeature: async (fid) => {
@@ -64,11 +88,10 @@ export function makeQueue(deps: Deps): JobQueue {
     },
     started: (job) => {
       const row = deps.db.select().from(agentRuns).where(eq(agentRuns.id, job.id)).get()!
-      deps.bus.publish({ type: 'agent.run.started', topic: job.reqId ? `req:${job.reqId}` : `project:${job.projectId}`, run: runDTO(deps, row) })
+      const run = runDTO(deps, row)
+      deps.bus.publishAll([{ type: 'agent.run.started', topic: `project:${job.projectId}`, run }, ...(job.reqId ? [{ type: 'agent.run.started' as const, topic: `req:${job.reqId}` as const, run }] : [])])
     },
     finish: (jobId, res: RunResult) => {
-      deps.db
-        .update(agentRuns)
       const prev = deps.db.select().from(agentRuns).where(eq(agentRuns.id, jobId)).get()!
       deps.db
         .update(agentRuns)
@@ -76,7 +99,8 @@ export function makeQueue(deps: Deps): JobQueue {
         .where(eq(agentRuns.id, jobId))
         .run()
       const row = deps.db.select().from(agentRuns).where(eq(agentRuns.id, jobId)).get()!
-      const events: DomainEvent[] = [{ type: 'agent.run.finished', topic: row.reqId ? `req:${row.reqId}` : `project:${row.projectId}`, run: runDTO(deps, row) }]
+      const run = runDTO(deps, row)
+      const events: DomainEvent[] = [{ type: 'agent.run.finished', topic: `project:${row.projectId}`, run }, ...(row.reqId ? [{ type: 'agent.run.finished' as const, topic: `req:${row.reqId}` as const, run }] : [])]
       if (res.status === 'failed' && row.reqId) {
         const ch = reqChannel(deps.db, row.reqId)
         const name = agentById(deps, row.agentId)?.name ?? '智能体'
@@ -113,9 +137,19 @@ export function startAgentRuntime(deps: Deps, opts: { intervalMs?: number } = {}
       const rid = id()
       deps.db.insert(agentRuns).values({ id: rid, projectId: j.projectId, reqId: j.reqId, agentId: j.agentId, trigger: j.trigger, input: j.input, status: 'queued', createdAt: deps.clock() }).run()
       scheduler.tick()
+      const row = deps.db.select().from(agentRuns).where(eq(agentRuns.id, rid)).get()
+      if (row?.status === 'queued') deps.bus.publish({ type: 'agent.run.started', topic: `project:${j.projectId}`, run: runDTO(deps, row) })
       return rid
     },
-    cancel: (runId) => scheduler.cancel(runId),
+    cancel: (runId) => {
+      const r = deps.db.select().from(agentRuns).where(eq(agentRuns.id, runId)).get()
+      if (r?.status === 'queued') {
+        deps.db.update(agentRuns).set({ status: 'cancelled', finishedAt: deps.clock() }).where(eq(agentRuns.id, runId)).run()
+        deps.bus.publish({ type: 'agent.run.finished', topic: `project:${r.projectId}`, run: runDTO(deps, deps.db.select().from(agentRuns).where(eq(agentRuns.id, runId)).get()!) })
+        return true
+      }
+      return scheduler.cancel(runId)
+    },
   }
   scheduler.start()
   return scheduler

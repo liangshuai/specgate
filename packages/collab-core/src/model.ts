@@ -9,6 +9,8 @@ import {
   type ArtifactSummary,
   type ProposalOp,
   type TechKey,
+  type DesignJSON,
+  type DesignKind,
 } from '@specgate/shared'
 
 /**
@@ -24,6 +26,9 @@ export const KEYS = {
   ac: 'ac', // Y.Array<Y.Map{ id, no, ruleIds: Y.Array<string>, given, when, then: Y.Text, method, status }>
   ux: 'uxChecks', // Y.Array<Y.Map{ id, text: Y.Text }>
   questions: 'questions', // Y.Array<Y.Map{ id, no, text: Y.Text, status, conclusion: Y.Text, ruleIds }>
+  // Y.Array<Y.Map{ id, no, title: Y.Text, kind, status, ruleIds: Y.Array, link, notes: Y.Text,
+  //   versions: Y.Array<Y.Map{ id, attId, name, w, h, by, at, note }>, pins: Y.Array<Y.Map{ id, no, versionId, x, y, text: Y.Text, by, resolved, at }> }>
+  designs: 'designs',
 } as const
 
 export const SCHEMA_VERSION = 1
@@ -43,6 +48,7 @@ export const techSections = (d: Y.Doc) => d.getArray<Y.Map<unknown>>(KEYS.tech)
 export const acList = (d: Y.Doc) => d.getArray<Y.Map<unknown>>(KEYS.ac)
 export const uxChecks = (d: Y.Doc) => d.getArray<Y.Map<unknown>>(KEYS.ux)
 export const questions = (d: Y.Doc) => d.getArray<Y.Map<unknown>>(KEYS.questions)
+export const designs = (d: Y.Doc) => d.getArray<Y.Map<unknown>>(KEYS.designs)
 
 const str = (m: Y.Map<unknown>, k: string) => {
   const v = m.get(k)
@@ -122,6 +128,42 @@ export function newUx(text: string): Y.Map<unknown> {
   return m
 }
 
+export function newDesign(d: { title: string; kind: DesignKind; ruleIds?: string[]; link?: string }): Y.Map<unknown> {
+  const m = new Y.Map<unknown>()
+  m.set('id', newId())
+  m.set('no', null)
+  m.set('title', makeText(d.title))
+  m.set('kind', d.kind)
+  m.set('status', 'draft')
+  m.set('ruleIds', Y.Array.from(d.ruleIds ?? []))
+  m.set('link', d.link ?? '')
+  m.set('notes', makeText(''))
+  m.set('versions', new Y.Array<Y.Map<unknown>>())
+  m.set('pins', new Y.Array<Y.Map<unknown>>())
+  return m
+}
+
+export function newDesignVersion(v: { attId: string; name: string; w: number; h: number; by: string; note?: string }): Y.Map<unknown> {
+  const m = new Y.Map<unknown>()
+  m.set('id', newId())
+  for (const [k, val] of Object.entries({ ...v, note: v.note ?? '', at: Date.now() })) m.set(k, val)
+  return m
+}
+
+export function newPin(p: { no: number; versionId: string; x: number; y: number; text: string; by: string }): Y.Map<unknown> {
+  const m = new Y.Map<unknown>()
+  m.set('id', newId())
+  m.set('no', p.no)
+  m.set('versionId', p.versionId)
+  m.set('x', p.x)
+  m.set('y', p.y)
+  m.set('text', makeText(p.text))
+  m.set('by', p.by)
+  m.set('resolved', false)
+  m.set('at', Date.now())
+  return m
+}
+
 export function newTechSection(key: TechKey, title: string, body: string): Y.Map<unknown> {
   const m = new Y.Map<unknown>()
   m.set('id', newId())
@@ -167,12 +209,13 @@ export function assignNumbers(doc: Y.Doc): boolean {
       changed = true
     }
   }
-  const needs = [rules(doc), acList(doc), questions(doc)].some((a) => a.toArray().some((it) => num(it, 'no') == null))
+  const needs = [rules(doc), acList(doc), questions(doc), designs(doc)].some((a) => a.toArray().some((it) => num(it, 'no') == null))
   if (!needs) return false
   doc.transact(() => {
     fill(rules(doc), 'ruleSeq')
     fill(acList(doc), 'acSeq')
     fill(questions(doc), 'qSeq')
+    fill(designs(doc), 'designSeq')
   }, 'server')
   return changed
 }
@@ -224,6 +267,27 @@ export function readArtifacts(doc: Y.Doc): ArtifactsJSON {
       conclusion: str(q, 'conclusion'),
       ruleIds: strArr(q, 'ruleIds'),
     })),
+    designs: designs(doc).toArray().map(readDesign),
+  }
+}
+
+const arrOf = (m: Y.Map<unknown>, k: string): Y.Map<unknown>[] => {
+  const v = m.get(k)
+  return v instanceof Y.Array ? (v.toArray() as Y.Map<unknown>[]) : []
+}
+
+function readDesign(m: Y.Map<unknown>): DesignJSON {
+  return {
+    id: str(m, 'id'),
+    no: num(m, 'no'),
+    title: str(m, 'title'),
+    kind: (str(m, 'kind') || 'visual') as DesignKind,
+    status: (str(m, 'status') || 'draft') as DesignJSON['status'],
+    ruleIds: strArr(m, 'ruleIds'),
+    link: str(m, 'link'),
+    notes: str(m, 'notes'),
+    versions: arrOf(m, 'versions').map((v) => ({ id: str(v, 'id'), attId: str(v, 'attId'), name: str(v, 'name'), w: num(v, 'w') ?? 0, h: num(v, 'h') ?? 0, by: str(v, 'by'), at: num(v, 'at') ?? 0, note: str(v, 'note') })),
+    pins: arrOf(m, 'pins').map((p) => ({ id: str(p, 'id'), no: num(p, 'no') ?? 0, versionId: str(p, 'versionId'), x: num(p, 'x') ?? 0, y: num(p, 'y') ?? 0, text: str(p, 'text'), by: str(p, 'by'), resolved: p.get('resolved') === true, at: num(p, 'at') ?? 0 })),
   }
 }
 
@@ -238,7 +302,9 @@ export function summarizeJSON(a: ArtifactsJSON): ArtifactSummary {
     techKeys: [...new Set(a.tech.sections.filter((s) => s.body.trim()).map((s) => s.key))],
     backgroundFilled: a.spec.background.trim().length > 0,
     outOfScopeFilled: a.spec.outOfScope.trim().length > 0,
+    designs: (a.designs ?? []).map((d) => ({ id: d.id, status: d.status, ruleIds: d.ruleIds, versions: d.versions.length })),
     hashes: {
+      design: shortHash(JSON.stringify((a.designs ?? []).map((d) => [d.id, d.title, d.kind, d.status, d.ruleIds, d.link, d.versions.map((v) => v.attId)]))),
       spec: shortHash(specStr),
       tech: shortHash(JSON.stringify(a.tech.sections.map((s) => [s.key, s.title, s.body]))),
       ac: shortHash(JSON.stringify([a.ac.map((x) => [x.ruleIds, x.given, x.when, x.then, x.method]), a.uxChecks.map((u) => u.text)])),
@@ -253,7 +319,7 @@ export function summarize(doc: Y.Doc): ArtifactSummary {
 
 const label = (prefix: string, no: number | null) => (no == null ? `${prefix}?` : `${prefix}${no}`)
 
-export function toMarkdownJSON(a: ArtifactsJSON, artifact: ArtifactKey | 'all' = 'all'): string {
+export function toMarkdownJSON(a: ArtifactsJSON, artifact: ArtifactKey | 'design' | 'all' = 'all'): string {
   const out: string[] = []
   const ruleNo = new Map(a.spec.rules.map((r) => [r.id, label('R', r.no)]))
   if (artifact === 'all' || artifact === 'spec') {
@@ -276,6 +342,24 @@ export function toMarkdownJSON(a: ArtifactsJSON, artifact: ArtifactKey | 'all' =
     if (a.uxChecks.length) out.push('', '## 体验抽查清单', '', ...a.uxChecks.map((u) => `- [ ] ${u.text}`))
     out.push('')
   }
+  if (artifact === 'all' || artifact === 'design') {
+    const ds = a.designs ?? []
+    if (ds.length || artifact === 'design') {
+      out.push('# 设计稿', '')
+      if (!ds.length) out.push('（暂无）', '')
+      const KIND = { flow: '流程图', wireframe: '线框图', visual: '视觉稿', prototype: '交互原型' } as const
+      const ST = { draft: '草稿', review: '评审中', final: '已定稿' } as const
+      for (const d of ds) {
+        const cov = d.ruleIds.map((id) => ruleNo.get(id) ?? '?').join('、')
+        out.push(`## ${label('D', d.no)} ${d.title}（${KIND[d.kind]} · ${ST[d.status]}${cov ? ` · 对应 ${cov}` : ''}）`, '')
+        if (d.link) out.push(`链接：${d.link}`, '')
+        if (d.versions.length) out.push(`最新版本：v${d.versions.length} ${d.versions.at(-1)!.name}`, '')
+        if (d.notes) out.push(d.notes, '')
+        const open = d.pins.filter((p) => !p.resolved)
+        if (open.length) out.push('未解决标注：', ...open.map((p) => `- #${p.no} ${p.text}`), '')
+      }
+    }
+  }
   if (artifact === 'all' || artifact === 'questions') {
     out.push('# 待确认', '')
     if (!a.questions.length) out.push('（无）', '')
@@ -285,7 +369,7 @@ export function toMarkdownJSON(a: ArtifactsJSON, artifact: ArtifactKey | 'all' =
   return out.join('\n').trim() + '\n'
 }
 
-export function toMarkdown(doc: Y.Doc, artifact: ArtifactKey | 'all' = 'all'): string {
+export function toMarkdown(doc: Y.Doc, artifact: ArtifactKey | 'design' | 'all' = 'all'): string {
   return toMarkdownJSON(readArtifacts(doc), artifact)
 }
 
@@ -583,6 +667,28 @@ export function restoreFromJSON(doc: Y.Doc, target: ArtifactsJSON, origin: strin
         return m
       },
     )
+    const buildDesign = (d: DesignJSON) => {
+      const m = newDesign({ title: d.title, kind: d.kind, ruleIds: d.ruleIds, link: d.link })
+      m.set('id', d.id)
+      m.set('no', d.no)
+      fillDesign(m, d)
+      return m
+    }
+    const fillDesign = (m: Y.Map<unknown>, d: DesignJSON) => {
+      setTextDiff(m.get('title') as Y.Text, d.title)
+      setTextDiff(m.get('notes') as Y.Text, d.notes)
+      m.set('kind', d.kind)
+      m.set('status', d.status)
+      m.set('link', d.link)
+      m.set('ruleIds', Y.Array.from(d.ruleIds))
+      const vs = new Y.Array<Y.Map<unknown>>()
+      vs.push(d.versions.map((v) => { const x = new Y.Map<unknown>(); for (const [k, val] of Object.entries(v)) x.set(k, val); return x }))
+      m.set('versions', vs)
+      const ps = new Y.Array<Y.Map<unknown>>()
+      ps.push(d.pins.map((p) => { const x = newPin(p); x.set('id', p.id); x.set('resolved', p.resolved); x.set('at', p.at); return x }))
+      m.set('pins', ps)
+    }
+    sync(designs(doc), target.designs ?? [], fillDesign, buildDesign)
   }, origin)
 }
 

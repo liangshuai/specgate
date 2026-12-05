@@ -24,7 +24,7 @@ import {
   type ProposalDTO,
   type RequirementDTO,
 } from '@specgate/shared'
-import type * as S from '@specgate/db'
+import * as S from '@specgate/db'
 
 export const id = () => nanoid(12)
 
@@ -114,6 +114,14 @@ export function toMessages(db: DB, rows: (typeof S.messages.$inferSelect)[]): Me
     .from(channels)
     .where(inArray(channels.id, [...new Set(rows.map((r) => r.channelId))]))
     .all()
+  const replyIds = [...new Set(rows.map((r) => r.replyTo).filter((x): x is string => Boolean(x)))]
+  const replies = replyIds.length ? db.select().from(S.messages).where(inArray(S.messages.id, replyIds)).all() : []
+  const replyAuthorsU = replies.length ? db.select().from(users).where(inArray(users.id, replies.map((r) => r.authorId ?? ''))).all() : []
+  const replyAuthorsA = replies.length ? db.select().from(agents).where(inArray(agents.id, replies.map((r) => r.authorId ?? ''))).all() : []
+  const kbIds = [...new Set(rows.flatMap((r) => r.kbRefs ?? []))]
+  const kbs = kbIds.length ? db.select({ id: S.kbDocs.id, name: S.kbDocs.name, category: S.kbDocs.category }).from(S.kbDocs).where(inArray(S.kbDocs.id, kbIds)).all() : []
+  const nameOf = (kind: string, id: string | null, us2: typeof us, as2: typeof as) =>
+    kind === 'system' ? '系统' : kind === 'agent' ? (as2.find((a) => a.id === id)?.name ?? '智能体') : (us2.find((u) => u.id === id)?.name ?? '成员')
   return rows.map((r) => ({
     id: r.id,
     channelId: r.channelId,
@@ -127,6 +135,11 @@ export function toMessages(db: DB, rows: (typeof S.messages.$inferSelect)[]): Me
     attachments: atts.filter((a) => a.messageId === r.id).map((a) => ({ id: a.id, name: a.name, size: a.size, mime: a.mime })),
     proposalIds: r.proposalIds,
     agentRunId: r.agentRunId,
+    replyTo: (() => {
+      const p = r.replyTo ? replies.find((x) => x.id === r.replyTo) : undefined
+      return p ? { id: p.id, authorName: nameOf(p.authorKind, p.authorId, replyAuthorsU, replyAuthorsA), excerpt: p.body.slice(0, 120) || '（附件）' } : null
+    })(),
+    kbRefs: (r.kbRefs ?? []).map((id) => kbs.find((k) => k.id === id)).filter((x): x is NonNullable<typeof x> => Boolean(x)),
     createdAt: r.createdAt,
   }))
 }

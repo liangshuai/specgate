@@ -1,4 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { getRequestListener } from '@hono/node-server'
@@ -44,7 +48,7 @@ const api = async (path: string, body?: unknown, ck = cookie, method?: string) =
 
 beforeAll(async () => {
   const db = openTestDb()
-  const env = baseEnvSchema.parse({ LLM_FAUX: '1', JWT_SECRET: 'test-secret-test-secret', INTERNAL_TOKEN: 'internal-token' })
+  const env = baseEnvSchema.parse({ LLM_FAUX: '1', JWT_SECRET: 'test-secret-test-secret', INTERNAL_TOKEN: 'internal-token', REPO_DIR: mkdtempSync(join(tmpdir(), 'sg-repos-')) })
   // collab 与 server 共用内存库，摘要回调直接走 server 的内部路由
   let serverPort = 0
   const collab = createCollab({ env: { ...env, SERVER_INTERNAL_URL: '' }, db, timings: { unloadMs: 60_000, flushMs: 10, summaryMs: 30 }, log: () => {}, notify: (docName, summary) => void fetch(`http://127.0.0.1:${serverPort}/internal/summary-changed`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer internal-token' }, body: JSON.stringify({ docName, summary }) }) })
@@ -258,5 +262,114 @@ describe('成员、知识库、附件、拆分、版本、交付验收', () => {
     expect(ac.json.requirement.status).toBe('done')
     // 回调接口需要令牌
     expect((await api(`/hooks/impl/${req.id}/done`, {}, '')).status).toBe(401)
+  })
+})
+
+describe('技能、迭代、频道、门禁豁免、状态、代码库与历史规约', () => {
+  it('技能：导入 SKILL.md、挂载到智能体', async () => {
+    const fd = new FormData()
+    fd.append('file', new File(['---\nname: 接口评审\ndescription: 检查接口契约\n---\n每个接口写明错误码。'], 'SKILL.md'))
+    const up = await (await fetch(`${base}/api/projects/${pid}/skills`, { method: 'POST', headers: { cookie }, body: fd })).json() as any
+    expect(up.skill).toMatchObject({ name: '接口评审', description: '检查接口契约', content: '每个接口写明错误码。' })
+    const bundle = (await api(`/api/projects/${pid}`)).json
+    const james = bundle.agents.find((a: any) => a.roleKey === 'dev')
+    const r = await api(`/api/projects/${pid}/agents/${james.id}`, { skills: [up.skill.id] }, cookie, 'PATCH')
+    expect(r.json.agent.skills).toEqual([up.skill.id])
+    await api(`/api/projects/${pid}/skills/${up.skill.id}`, undefined, cookie, 'DELETE')
+    expect((await api(`/api/projects/${pid}`)).json.agents.find((a: any) => a.id === james.id).skills).toEqual([])
+  })
+
+  it('迭代：创建、需求排期、删除时迁移', async () => {
+    const a = (await api(`/api/projects/${pid}/iterations`, { name: 'S1', startDate: '2026-12-01', endDate: '2026-12-14', status: 'active' })).json.iteration
+    const b = (await api(`/api/projects/${pid}/iterations`, { name: 'S2' })).json.iteration
+    expect((await api(`/api/projects/${pid}/iterations`, { name: 'S1' })).status).toBe(409)
+    expect((await api(`/api/projects/${pid}/reqs/2`, { iteration: 'nope' }, cookie, 'PATCH')).status).toBe(400)
+    await api(`/api/projects/${pid}/reqs/2`, { iteration: a.id }, cookie, 'PATCH')
+    await api(`/api/projects/${pid}/iterations/${a.id}`, { moveTo: b.id }, cookie, 'DELETE')
+    expect((await api(`/api/projects/${pid}/reqs/2`)).json.requirement.iteration).toBe(b.id)
+  })
+
+  it('知识库分类：改名同步文档，系统分类不可删', async () => {
+    const cats = (await api(`/api/projects/${pid}/kb-categories`)).json.categories
+    const biz = cats.find((c: any) => c.name === '业务规范')
+    expect(cats.find((c: any) => c.name === '偏差记录').system).toBe(true)
+    await api(`/api/projects/${pid}/kb-categories/${biz.id}`, { name: '业务制度' }, cookie, 'PUT')
+    const docs = (await api(`/api/projects/${pid}/kb`)).json.docs
+    expect(docs.some((d: any) => d.category === '业务制度')).toBe(true)
+    const sys = cats.find((c: any) => c.name === '偏差记录')
+    expect((await api(`/api/projects/${pid}/kb-categories/${sys.id}`, {}, cookie, 'DELETE')).status).toBe(400)
+  })
+
+  it('频道：创建、@智能体检索知识库回答、回复引用、转为需求、删除', async () => {
+    const ch = (await api(`/api/projects/${pid}/channels`, { name: '招聘规范', description: '口径讨论' })).json.channel
+    const kbId = (await api(`/api/projects/${pid}/kb?q=${encodeURIComponent('评分阈值')}`)).json.results[0].id
+    const m = (await api(`/api/projects/${pid}/channels/${ch.id}/messages`, { body: '@Steve 评分阈值 谁来配置？', kbRefs: [kbId] })).json.message
+    expect(m.kbRefs[0].id).toBe(kbId)
+    const reply = await until(async () => (await api(`/api/projects/${pid}/channels/${ch.id}/messages`)).json.messages.find((x: any) => x.authorKind === 'agent'))
+    expect(reply.body).toContain('招聘经理')
+    const r2 = (await api(`/api/projects/${pid}/channels/${ch.id}/messages`, { body: '明白了', replyTo: reply.id })).json.message
+    expect(r2.replyTo).toMatchObject({ id: reply.id, authorName: 'Steve' })
+    const req = (await api(`/api/projects/${pid}/messages/${m.id}/to-requirement`, { title: '评分阈值配置' })).json.requirement
+    expect(req.status).toBe('backlog')
+    expect((await api(`/api/projects/${pid}/reqs/${req.number}`)).json.requirement.source).toBe('#招聘规范')
+    expect((await api(`/api/projects/${pid}/channels/${ch.id}`, undefined, cookie, 'DELETE')).status).toBe(200)
+  })
+
+  it('需求状态：关闭 → 重新打开；参与者', async () => {
+    const c1 = await api(`/api/projects/${pid}/reqs/2/status`, { action: 'cancel', reason: '合并到 REQ-1' })
+    expect(c1.json.requirement.status).toBe('cancelled')
+    expect((await api(`/api/projects/${pid}/reqs/2/status`, { action: 'reopen' })).json.requirement.status).toBe('backlog')
+    expect((await api(`/api/projects/${pid}/reqs/2/status`, { action: 'force_done' })).status).toBe(409)
+    const p = (await api(`/api/projects/${pid}/reqs/1/participants`)).json
+    expect(p.people.find((x: any) => x.userId === 'u1').messages).toBeGreaterThan(0)
+    expect(p.agents.find((a: any) => a.name === 'Steve').proposals).toBeGreaterThan(0)
+  })
+
+  it('门禁：自定义人工检查项、确认与豁免', async () => {
+    const r = await api(`/api/projects/${pid}/reqs`, { title: '面试报告导出', description: '支持导出 PDF。', level: 'L1', startDiscussion: true })
+    const n = r.json.requirement.number
+    const pol = (await api(`/api/projects/${pid}/gate-rules`)).json
+    pol.customChecks = [{ id: 'sec_review', gate: 'G1', label: '安全评审', description: '涉及个人信息', confirmBy: 'admin', levels: { L1: 'required', L2: 'required', L3: 'required' } }]
+    expect((await api(`/api/projects/${pid}/gate-rules`, pol, cookie, 'PUT')).status).toBe(200)
+    let g = await until(async () => (await api(`/api/projects/${pid}/reqs/${n}`)).json.requirement.gate)
+    expect(g.items.find((i: any) => i.key === 'sec_review')).toMatchObject({ kind: 'manual', passed: false })
+    await api(`/api/projects/${pid}/reqs/${n}/gate/overrides`, { key: 'sec_review', kind: 'confirm', reason: '已过安全评审会' })
+    expect((await api(`/api/projects/${pid}/reqs/${n}/gate/overrides`, { key: 'out_of_scope', kind: 'waive', reason: '短' })).status).toBe(400)
+    await api(`/api/projects/${pid}/reqs/${n}/gate/overrides`, { key: 'spec_signed', kind: 'waive', reason: '紧急上线，事后补签' })
+    g = (await api(`/api/projects/${pid}/reqs/${n}`)).json.requirement.gate
+    expect(g.items.find((i: any) => i.key === 'sec_review').confirmed).toBeTruthy()
+    expect(g.items.find((i: any) => i.key === 'spec_signed')).toMatchObject({ passed: true, waived: { reason: '紧急上线，事后补签' } })
+  })
+
+  it('代码库：同步本地仓库、全文检索；需求挂参考资料；历史规约', async () => {
+    const src = mkdtempSync(join(tmpdir(), 'sg-src-'))
+    mkdirSync(join(src, 'src'))
+    writeFileSync(join(src, 'src', 'score.ts'), 'export function scoreResume(jd: Jd, resume: Resume) {\n  return matchRequired(jd, resume) * 0.7\n}\n')
+    writeFileSync(join(src, 'logo.png'), Buffer.from([0x89, 0x50, 0, 0]))
+    const g = (...a: string[]) => execFileSync('git', a, { cwd: src })
+    g('init', '-q', '-b', 'main'); g('add', '.'); g('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init')
+    const repo = (await api(`/api/projects/${pid}/repos`, { name: 'resume-svc', url: src, branch: 'main' })).json.repo
+    const ready = await until(async () => (await api(`/api/projects/${pid}/repos`)).json.repos.find((x: any) => x.id === repo.id && x.status !== 'syncing' && x.status !== 'pending'))
+    expect(ready).toMatchObject({ status: 'ready', fileCount: 1 })
+    const hits = (await api(`/api/projects/${pid}/code-search?q=scoreResume`)).json.results
+    expect(hits[0]).toMatchObject({ repo: 'resume-svc', path: 'src/score.ts' })
+    expect((await api(`/api/projects/${pid}/repos/${repo.id}/file?path=src/score.ts`)).json.content).toContain('matchRequired')
+    await api(`/api/projects/${pid}/reqs/1/refs`, { kind: 'repo', refId: repo.id, note: '评分逻辑' })
+    const specs = (await api(`/api/projects/${pid}/specs`)).json.specs
+    expect(specs.length).toBeGreaterThan(0)
+    await api(`/api/projects/${pid}/reqs/1/refs`, { kind: 'spec', refId: (await api(`/api/projects/${pid}/reqs/2`)).json.requirement.id })
+    const refs = (await api(`/api/projects/${pid}/reqs/1/refs`)).json.refs
+    expect(refs.map((r: any) => r.kind).sort()).toEqual(['repo', 'spec'])
+    const s1 = (await api(`/api/projects/${pid}/specs/1`)).json
+    expect(s1.markdown).toContain('#')
+  })
+
+  it('智能体运行列表与重试', async () => {
+    const runs = (await api(`/api/projects/${pid}/runs`)).json.runs
+    expect(runs.length).toBeGreaterThan(0)
+    const done = runs.find((r: any) => r.status === 'succeeded')
+    expect(done.steps.length).toBeGreaterThanOrEqual(0)
+    const rr = await api(`/api/projects/${pid}/runs/${done.id}/retry`, {})
+    expect(rr.status).toBe(202)
   })
 })

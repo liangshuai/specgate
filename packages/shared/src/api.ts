@@ -28,7 +28,9 @@ export const PostMessageZ = z.object({
   body: z.string().max(10000).default(''),
   quotes: z.array(z.object({ label: z.string(), text: z.string().max(2000) })).max(10).default([]),
   attachmentIds: z.array(z.string()).max(10).default([]),
+  kbRefs: z.array(z.string()).max(10).default([]),
+  replyTo: z.string().nullable().default(null),
 })
 export const RejectProposalZ = z.object({ reason: z.string().max(500).default('') })
-export const SignoffZ = z.object({ artifact: z.enum(['spec', 'tech', 'ac', 'ux']) })
+export const SignoffZ = z.object({ artifact: z.enum(['spec', 'tech', 'ac', 'ux', 'design']) })
 export const TicketZ = z.object({ docName: z.string().regex(/^req:[\w-]+$/) })

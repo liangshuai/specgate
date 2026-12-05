@@ -31,9 +31,9 @@ export const projectMembers = sqliteTable(
   {
     projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
     userId: text('user_id').notNull().references(() => users.id),
-    role: text('role', { enum: ['product', 'dev', 'test', 'biz', 'architect'] }).notNull(),
+    role: text('role', { enum: ['product', 'dev', 'test', 'design', 'biz', 'architect'] }).notNull(),
     perm: text('perm', { enum: ['admin', 'member', 'readonly'] }).notNull(),
-    signoff: text('signoff', { enum: ['spec', 'tech', 'ac', 'ux'] }),
+    signoff: text('signoff', { enum: ['spec', 'tech', 'ac', 'ux', 'design'] }),
     joinedAt: ts('joined_at'),
   },
   (t) => [primaryKey({ columns: [t.projectId, t.userId] })],
@@ -44,7 +44,7 @@ export const agents = sqliteTable('agents', {
   projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
   name: text('name').notNull(),
   role: text('role').notNull(),
-  roleKey: text('role_key', { enum: ['pm', 'dev', 'test', 'custom'] }).notNull(),
+  roleKey: text('role_key', { enum: ['pm', 'dev', 'test', 'design', 'custom'] }).notNull(),
   color: text('color').notNull(),
   owns: text('owns', { mode: 'json' }).$type<('spec' | 'tech' | 'ac' | 'questions')[]>().notNull(),
   modelId: text('model_id').notNull(),
@@ -64,7 +64,7 @@ export const features = sqliteTable('features', {
   goal: text('goal').notNull().default(''),
   scope: text('scope').notNull().default(''),
   metric: text('metric').notNull().default(''),
-  status: text('status', { enum: ['planning', 'active', 'done'] }).notNull().default('planning'),
+  status: text('status', { enum: ['planning', 'active', 'done', 'closed'] }).notNull().default('planning'),
   iteration: text('iteration'),
   createdAt: ts('created_at'),
 })
@@ -99,6 +99,9 @@ export const channels = sqliteTable('channels', {
   kind: text('kind', { enum: ['req', 'channel'] }).notNull(),
   reqId: text('req_id').references(() => requirements.id),
   name: text('name').notNull(),
+  description: text('description').notNull().default(''),
+  createdBy: text('created_by'),
+  archivedAt: integer('archived_at'),
   createdAt: ts('created_at'),
 })
 
@@ -114,6 +117,8 @@ export const messages = sqliteTable(
     refs: text('refs', { mode: 'json' }).$type<string[]>().notNull().default([]),
     proposalIds: text('proposal_ids', { mode: 'json' }).$type<string[]>().notNull().default([]),
     agentRunId: text('agent_run_id'),
+    replyTo: text('reply_to'),
+    kbRefs: text('kb_refs', { mode: 'json' }).$type<string[]>().notNull().default([]),
     createdAt: ts('created_at'),
   },
   (t) => [index('msg_channel_time').on(t.channelId, t.createdAt)],
@@ -173,7 +178,7 @@ export const docVersions = sqliteTable(
 export const signoffs = sqliteTable('signoffs', {
   id: text('id').primaryKey(),
   reqId: text('req_id').notNull().references(() => requirements.id, { onDelete: 'cascade' }),
-  artifact: text('artifact', { enum: ['spec', 'tech', 'ac', 'ux'] }).notNull(),
+  artifact: text('artifact', { enum: ['spec', 'tech', 'ac', 'ux', 'design'] }).notNull(),
   versionNo: integer('version_no').notNull(),
   contentHash: text('content_hash').notNull(),
   userId: text('user_id').notNull(),
@@ -276,9 +281,9 @@ export const invites = sqliteTable('invites', {
   id: text('id').primaryKey(),
   projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
   email: text('email').notNull(),
-  role: text('role', { enum: ['product', 'dev', 'test', 'biz', 'architect'] }).notNull(),
+  role: text('role', { enum: ['product', 'dev', 'test', 'design', 'biz', 'architect'] }).notNull(),
   perm: text('perm', { enum: ['admin', 'member', 'readonly'] }).notNull(),
-  signoff: text('signoff', { enum: ['spec', 'tech', 'ac', 'ux'] }),
+  signoff: text('signoff', { enum: ['spec', 'tech', 'ac', 'ux', 'design'] }),
   token: text('token').notNull().unique(),
   invitedBy: text('invited_by').notNull(),
   expiresAt: integer('expires_at').notNull(),
@@ -290,7 +295,58 @@ export const gateRules = sqliteTable('gate_rules', {
   projectId: text('project_id').primaryKey().references(() => projects.id, { onDelete: 'cascade' }),
   matrix: text('matrix', { mode: 'json' }).$type<Record<string, Record<string, 'required' | 'suggested' | 'none'>>>().notNull(),
   vagueWords: text('vague_words', { mode: 'json' }).$type<string[]>().notNull(),
+  autoRatio: text('auto_ratio', { mode: 'json' }).$type<Record<string, number>>(),
+  customChecks: text('custom_checks', { mode: 'json' }).$type<unknown[]>(),
+  allowWaiver: integer('allow_waiver', { mode: 'boolean' }).notNull().default(true),
   updatedAt: ts('updated_at'),
+})
+
+/** 门禁豁免与人工确认：豁免由管理员填写原因；人工检查项由指定签核人确认 */
+export const gateOverrides = sqliteTable(
+  'gate_overrides',
+  {
+    id: text('id').primaryKey(),
+    reqId: text('req_id').notNull().references(() => requirements.id, { onDelete: 'cascade' }),
+    key: text('key').notNull(),
+    kind: text('kind', { enum: ['waive', 'confirm'] }).notNull(),
+    reason: text('reason').notNull().default(''),
+    userId: text('user_id').notNull(),
+    revokedAt: integer('revoked_at'),
+    createdAt: ts('created_at'),
+  },
+  (t) => [index('override_req').on(t.reqId)],
+)
+
+export const skills = sqliteTable('skills', {
+  id: text('id').primaryKey(),
+  projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  description: text('description').notNull().default(''),
+  content: text('content').notNull().default(''),
+  createdBy: text('created_by').notNull(),
+  createdAt: ts('created_at'),
+  updatedAt: ts('updated_at'),
+})
+
+export const iterations = sqliteTable('iterations', {
+  id: text('id').primaryKey(),
+  projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  goal: text('goal').notNull().default(''),
+  startDate: text('start_date'),
+  endDate: text('end_date'),
+  status: text('status', { enum: ['planned', 'active', 'closed'] }).notNull().default('planned'),
+  createdAt: ts('created_at'),
+})
+
+export const kbCategories = sqliteTable('kb_categories', {
+  id: text('id').primaryKey(),
+  projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  description: text('description').notNull().default(''),
+  sort: integer('sort').notNull().default(0),
+  system: integer('system', { mode: 'boolean' }).notNull().default(false),
+  createdAt: ts('created_at'),
 })
 
 export const kbDocs = sqliteTable(
@@ -325,4 +381,46 @@ export const acceptanceEvidence = sqliteTable(
     createdAt: ts('created_at'),
   },
   (t) => [index('evidence_req').on(t.reqId)],
+)
+
+/** 代码库：浅克隆后索引文本文件，供智能体检索 */
+export const repos = sqliteTable('repos', {
+  id: text('id').primaryKey(),
+  projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  url: text('url').notNull(),
+  branch: text('branch').notNull().default('main'),
+  description: text('description').notNull().default(''),
+  status: text('status', { enum: ['pending', 'syncing', 'ready', 'failed'] }).notNull().default('pending'),
+  commit: text('commit'),
+  fileCount: integer('file_count').notNull().default(0),
+  error: text('error'),
+  lastSyncedAt: integer('last_synced_at'),
+  createdAt: ts('created_at'),
+})
+
+export const repoFiles = sqliteTable(
+  'repo_files',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    repoId: text('repo_id').notNull().references(() => repos.id, { onDelete: 'cascade' }),
+    path: text('path').notNull(),
+    size: integer('size').notNull(),
+    content: text('content').notNull(),
+  },
+  (t) => [uniqueIndex('repo_file_path').on(t.repoId, t.path)],
+)
+
+/** 需求的参考资料：知识库文档、历史需求规约、代码库 */
+export const reqRefs = sqliteTable(
+  'req_refs',
+  {
+    reqId: text('req_id').notNull().references(() => requirements.id, { onDelete: 'cascade' }),
+    kind: text('kind', { enum: ['kb', 'spec', 'repo'] }).notNull(),
+    refId: text('ref_id').notNull(),
+    note: text('note').notNull().default(''),
+    createdBy: text('created_by').notNull(),
+    createdAt: ts('created_at'),
+  },
+  (t) => [primaryKey({ columns: [t.reqId, t.kind, t.refId] })],
 )

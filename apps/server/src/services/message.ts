@@ -1,12 +1,12 @@
-import { agents, attachments, channels, eq, inArray, messages, users, and } from '@specgate/db'
-import { parseMentions, parseRefs, type DomainEvent, type MessageDTO, type QuoteRef } from '@specgate/shared'
+import { agents, attachments, channels, eq, inArray, kbDocs, messages, users, and } from '@specgate/db'
+import { DomainError, parseMentions, parseRefs, type DomainEvent, type MessageDTO, type QuoteRef } from '@specgate/shared'
 import type { Deps } from '../deps.js'
 import { id, listMembers, projectAgents, toMessages } from './core.js'
 import { addInbox } from './inbox.js'
 
 export function insertMessage(
   deps: Deps,
-  m: { id?: string; channelId: string; authorKind: 'user' | 'agent' | 'system'; authorId: string | null; body: string; quotes?: QuoteRef[]; proposalIds?: string[]; agentRunId?: string | null; attachmentIds?: string[] },
+  m: { id?: string; channelId: string; authorKind: 'user' | 'agent' | 'system'; authorId: string | null; body: string; quotes?: QuoteRef[]; proposalIds?: string[]; agentRunId?: string | null; attachmentIds?: string[]; replyTo?: string | null; kbRefs?: string[] },
 ): MessageDTO {
   const mid = m.id ?? id()
   deps.db
@@ -21,6 +21,8 @@ export function insertMessage(
       refs: parseRefs(m.body + ' ' + (m.quotes ?? []).map((q) => q.label).join(' ')),
       proposalIds: m.proposalIds ?? [],
       agentRunId: m.agentRunId ?? null,
+      replyTo: m.replyTo ?? null,
+      kbRefs: m.kbRefs ?? [],
       createdAt: deps.clock(),
     })
     .run()
@@ -41,10 +43,13 @@ export function postUserMessage(
   deps: Deps,
   userId: string,
   channelId: string,
-  input: { body: string; quotes: QuoteRef[]; attachmentIds: string[] },
+  input: { body: string; quotes: QuoteRef[]; attachmentIds: string[]; kbRefs?: string[]; replyTo?: string | null },
 ): { message: MessageDTO; events: DomainEvent[] } {
   const ch = deps.db.select().from(channels).where(eq(channels.id, channelId)).get()!
-  const msg = insertMessage(deps, { channelId, authorKind: 'user', authorId: userId, body: input.body, quotes: input.quotes, attachmentIds: input.attachmentIds })
+  if (ch.archivedAt) throw new DomainError('INVALID_TRANSITION', '频道已归档，不能发言')
+  const kbRefs = input.kbRefs?.length ? deps.db.select({ id: kbDocs.id }).from(kbDocs).where(and(inArray(kbDocs.id, input.kbRefs), eq(kbDocs.projectId, ch.projectId))).all().map((x) => x.id) : []
+  const replyMsg = input.replyTo ? deps.db.select().from(messages).where(and(eq(messages.id, input.replyTo), eq(messages.channelId, channelId))).get() : undefined
+  const msg = insertMessage(deps, { channelId, authorKind: 'user', authorId: userId, body: input.body, quotes: input.quotes, attachmentIds: input.attachmentIds, kbRefs, replyTo: replyMsg?.id ?? null })
   const events: DomainEvent[] = [messageEvent(msg)]
 
   const members = listMembers(deps.db, ch.projectId)
@@ -61,17 +66,29 @@ export function postUserMessage(
       ),
     )
 
-  if (ch.reqId && deps.agentRuntime) {
+  // 被回复的人也收到提及待办
+  if (replyMsg?.authorKind === 'user' && replyMsg.authorId && replyMsg.authorId !== userId && !mentionedUsers.some((m) => m.userId === replyMsg.authorId))
+    events.push(...addInbox(deps, [{ projectId: ch.projectId, userId: replyMsg.authorId, type: 'mention' as const, title: `${author.name} 回复了你`, body: input.body.slice(0, 200), reqId: ch.reqId, refId: msg.id }]))
+
+  if (deps.agentRuntime) {
     const quoteText = input.quotes.map((q) => `${q.label} ${q.text}`).join('\n')
     const atts = input.attachmentIds.length ? deps.db.select().from(attachments).where(inArray(attachments.id, input.attachmentIds)).all() : []
     const attText = atts.map((a) => `【附件 ${a.name}】\n${(a.textContent ?? '（无法提取文本）').slice(0, 6000)}`).join('\n\n')
+    const docs = kbRefs.length ? deps.db.select().from(kbDocs).where(inArray(kbDocs.id, kbRefs)).all() : []
+    const kbText = docs.map((d) => `【${d.category} / ${d.name}】\n${d.contentText.slice(0, 8000)}`).join('\n\n')
     const text = [input.body, quoteText && `引用：\n${quoteText}`].filter(Boolean).join('\n')
-    const targets = mentionedAgents.length ? mentionedAgents : mentionedUsers.length ? [] : ags.filter((a) => a.roleKey === 'pm')
-    for (const a of targets) deps.agentRuntime.enqueue({ projectId: ch.projectId, reqId: ch.reqId, agentId: a.id, trigger: 'mention', input: { messageId: msg.id, text, authorName: author.name, ...(attText ? { attachments: attText } : {}) } })
-  } else if (!ch.reqId && mentionedAgents.length) {
-    // 频道中 @智能体：提醒把需求讨论放到需求空间
-    for (const a of mentionedAgents)
-      events.push(messageEvent(insertMessage(deps, { channelId, authorKind: 'agent', authorId: a.id, body: '收到。需求相关的讨论建议放到对应的需求空间，方便沉淀到文档里。' })))
+    const extra = { ...(attText ? { attachments: attText } : {}), ...(kbText ? { kbText } : {}), ...(replyMsg ? { replyText: replyMsg.body } : {}) }
+    // 回复智能体的消息等同于 @ 它
+    const repliedAgent = replyMsg?.authorKind === 'agent' ? ags.find((a) => a.id === replyMsg.authorId) : undefined
+    const explicit = [...new Set([...mentionedAgents, ...(repliedAgent ? [repliedAgent] : [])])]
+    if (ch.reqId) {
+      const targets = explicit.length ? explicit : mentionedUsers.length ? [] : ags.filter((a) => a.roleKey === 'pm')
+      for (const a of targets) deps.agentRuntime.enqueue({ projectId: ch.projectId, reqId: ch.reqId, agentId: a.id, trigger: 'mention', input: { messageId: msg.id, text, authorName: author.name, ...extra } })
+    } else {
+      // 项目频道：只有 @ 或回复智能体时才触发问答
+      for (const a of explicit)
+        deps.agentRuntime.enqueue({ projectId: ch.projectId, reqId: null, agentId: a.id, trigger: 'channel_qa', input: { messageId: msg.id, text, authorName: author.name, channelId, channelName: ch.name, ...extra } })
+    }
   }
   return { message: msg, events }
 }

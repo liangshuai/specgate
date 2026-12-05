@@ -28,12 +28,25 @@ function memHost(req: RequirementDTO) {
       return dto
     },
     postAgentMessage: async (m) => {
-      const dto = { id: m.messageId, channelId: 'c', reqId: req.id, authorKind: 'agent', authorId: m.agentId, authorName: 'Steve', body: m.body, quotes: [], refs: [], attachments: [], proposalIds: m.proposalIds, agentRunId: m.runId, createdAt: 0 } as MessageDTO
+      const dto = { id: m.messageId, channelId: 'c', reqId: req.id, authorKind: 'agent', authorId: m.agentId, authorName: 'Steve', body: m.body, quotes: [], refs: [], attachments: [], proposalIds: m.proposalIds, agentRunId: m.runId, createdAt: 0 } as unknown as MessageDTO
       messages.push(dto)
       return dto
     },
     emit: (e) => events.push(e),
-    searchKb: async () => [],
+    searchKb: async (_p, q) => (q.includes('阈值') ? [{ id: 'd1', name: '招聘规范.md', snippet: '评分阈值由招聘经理按岗位配置' }] : []),
+    listSkills: async (_p, ids) => (ids.includes('s1') ? [{ id: 's1', name: 'GWT 写法', description: '验收标准写法', content: 'Then 必须可断言' }] : []),
+    listChannelMessages: async () => [],
+    searchCode: async () => [],
+    listCodeFiles: async () => [],
+    readCode: async () => '',
+    searchSpecs: async () => [],
+    readSpec: async () => '',
+    getReqRefs: async () => ({ text: '', repoIds: [] }),
+    postChannelMessage: async (m) => {
+      const dto = { id: m.messageId, channelId: m.channelId, reqId: null, authorKind: 'agent', authorId: m.agentId, authorName: 'Steve', body: m.body, quotes: [], refs: [], attachments: [], proposalIds: [], agentRunId: m.runId, createdAt: 0 } as unknown as MessageDTO
+      messages.push(dto)
+      return dto
+    },
     readKbDoc: async () => '',
     getFeature: async () => ({ id: 'f1', projectId: 'p', number: 1, name: 'AI 二面辅助', goal: '减少准备时间', scope: '追问清单、评分卡辅助、结论对比', metric: '', status: 'planning', iteration: null, requirements: [] }),
     saveSplitCandidates: async (_r, items) => void splits.push(...items),
@@ -82,6 +95,13 @@ describe('agent runner（faux 模型）', () => {
     const r = await runJob({ id: 'run9', projectId: 'p', reqId: '', agentId: 'pm', trigger: 'feature_split', input: { featureId: 'f1' } }, h.host, cfg)
     expect(r.status).toBe('succeeded')
     expect(h.splits.map((x) => x.title)).toEqual(['AI 二面辅助：追问清单', 'AI 二面辅助：评分卡辅助', 'AI 二面辅助：结论对比'])
+  })
+
+  it('频道问答：检索知识库后作答', async () => {
+    const h = memHost(req)
+    const r = await runJob({ id: 'run10', projectId: 'p', reqId: '', agentId: 'pm', trigger: 'channel_qa', input: { channelId: 'c2', channelName: 'general', text: '@Steve 评分阈值 谁来配置？' } }, h.host, cfg)
+    expect(r.status).toBe('succeeded')
+    expect(h.messages.at(-1)!.body).toContain('招聘经理')
   })
 
   it('越权提案被拒绝', () => {

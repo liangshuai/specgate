@@ -130,10 +130,10 @@ export function signoff(deps: Deps, userId: string, reqId: string, artifact: Sig
     const hashKey = artifact === 'ux' ? 'ac' : artifact
     deps.db.transaction((tx) => {
       tx.insert(docVersions).values({ id: id(), reqId, versionNo, snapshot: Buffer.from(snap.state, 'base64'), markdown: snap.markdown, reason: `signoff:${artifact}`, createdBy: userId, createdAt: now }).run()
-      tx.insert(signoffs).values({ id: id(), reqId, artifact, versionNo, contentHash: snap.summary.hashes[hashKey], userId, createdAt: now }).run()
+      tx.insert(signoffs).values({ id: id(), reqId, artifact, versionNo, contentHash: snap.summary.hashes[hashKey] ?? '', userId, createdAt: now }).run()
     })
     const user = deps.db.select().from(users).where(eq(users.id, userId)).get()!
-    const label = { spec: '需求规格', tech: '技术方案', ac: '验收标准', ux: '体验抽查' }[artifact]
+    const label = { spec: '需求规格', tech: '技术方案', ac: '验收标准', ux: '体验抽查', design: '设计稿' }[artifact]
     const ch = reqChannel(deps.db, reqId)!
     deps.bus.publishAll([messageEvent(insertMessage(deps, { channelId: ch.id, authorKind: 'system', authorId: null, body: `${user.name} 签核了${label} v${versionNo}` })), ...recomputeGate(deps, reqId)])
   })

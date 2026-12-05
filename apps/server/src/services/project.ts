@@ -2,6 +2,7 @@ import { agents, channels, projectMembers, projects, eq } from '@specgate/db'
 import { initials, type ProjectDTO } from '@specgate/shared'
 import type { Deps } from '../deps.js'
 import { id, toProject } from './core.js'
+import { ensureDefaultCategories } from './workspace.js'
 
 export const DEFAULT_AGENTS = [
   { name: 'Steve', role: '产品经理', roleKey: 'pm' as const, color: '#3D7BF7', owns: ['spec', 'questions'] as ('spec' | 'questions')[], skills: ['纪要结构化', '歧义检测', '需求拆分'] },
@@ -21,12 +22,13 @@ export function createProject(
       .values({ id: pid, name: input.name, description: input.description, color: input.color, abbr: input.abbr || initials(input.name).slice(0, 2), createdBy: userId, createdAt: now })
       .run()
     tx.insert(projectMembers).values({ projectId: pid, userId, role: 'product', perm: 'admin', signoff: 'spec', joinedAt: now }).run()
-    tx.insert(channels).values({ id: id(), projectId: pid, kind: 'channel', reqId: null, name: 'general', createdAt: now }).run()
+    tx.insert(channels).values({ id: id(), projectId: pid, kind: 'channel', reqId: null, name: 'general', description: '项目公共频道：公告、跨需求讨论、@智能体问答', createdBy: userId, createdAt: now }).run()
     if (input.withDefaultAgents)
       for (const a of DEFAULT_AGENTS)
         tx.insert(agents)
           .values({ id: id(), projectId: pid, ...a, modelId: deps.env.LLM_DEFAULT_MODEL, writeMode: 'propose', promptExtra: '', escalationRules: '', enabled: true, createdAt: now })
           .run()
   })
+  ensureDefaultCategories(deps, pid)
   return toProject(deps.db.select().from(projects).where(eq(projects.id, pid)).get()!)
 }

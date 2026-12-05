@@ -1,5 +1,5 @@
 import { agents, agentRuns, eq, gateRules, projects, requirements, desc, and } from '@specgate/db'
-import { DEFAULT_GATE_RULES, DEFAULT_VAGUE_WORDS, type GateRuleMatrix } from '@specgate/domain'
+import { AUTO_RATIO, DEFAULT_GATE_RULES, DEFAULT_VAGUE_WORDS, type CustomCheck, type GateRuleMatrix } from '@specgate/domain'
 import { DomainError, type AgentConfigDTO, type ArtifactKey } from '@specgate/shared'
 import type { Deps } from '../deps.js'
 import { id, toAgent, toProject } from './core.js'
@@ -31,18 +31,32 @@ export function deleteProject(deps: Deps, projectId: string, confirmName: string
   })()
 }
 
-export function getGateRules(deps: Deps, projectId: string): { matrix: GateRuleMatrix; vagueWords: string[] } {
-  const r = deps.db.select().from(gateRules).where(eq(gateRules.projectId, projectId)).get()
-  return { matrix: (r?.matrix as GateRuleMatrix | undefined) ?? DEFAULT_GATE_RULES, vagueWords: r?.vagueWords ?? DEFAULT_VAGUE_WORDS }
+export interface GatePolicy {
+  matrix: GateRuleMatrix
+  vagueWords: string[]
+  autoRatio: Record<'L1' | 'L2' | 'L3', number>
+  customChecks: CustomCheck[]
+  allowWaiver: boolean
 }
 
-export function saveGateRules(deps: Deps, projectId: string, input: { matrix: GateRuleMatrix; vagueWords: string[] }) {
+export function getGateRules(deps: Deps, projectId: string): GatePolicy {
+  const r = deps.db.select().from(gateRules).where(eq(gateRules.projectId, projectId)).get()
+  const m = (r?.matrix as GateRuleMatrix | undefined) ?? DEFAULT_GATE_RULES
+  // 补齐新增检查项的默认值
+  const matrix = Object.fromEntries((['L1', 'L2', 'L3'] as const).map((l) => [l, { ...DEFAULT_GATE_RULES[l], ...m[l] }])) as GateRuleMatrix
+  return {
+    matrix,
+    vagueWords: r?.vagueWords ?? DEFAULT_VAGUE_WORDS,
+    autoRatio: { ...AUTO_RATIO, ...((r?.autoRatio as Record<string, number> | null) ?? {}) },
+    customChecks: (r?.customChecks as CustomCheck[] | null) ?? [],
+    allowWaiver: r?.allowWaiver ?? true,
+  }
+}
+
+export function saveGateRules(deps: Deps, projectId: string, input: GatePolicy) {
   const now = deps.clock()
-  deps.db
-    .insert(gateRules)
-    .values({ projectId, matrix: input.matrix, vagueWords: input.vagueWords, updatedAt: now })
-    .onConflictDoUpdate({ target: gateRules.projectId, set: { matrix: input.matrix, vagueWords: input.vagueWords, updatedAt: now } })
-    .run()
+  const v = { matrix: input.matrix, vagueWords: input.vagueWords, autoRatio: input.autoRatio, customChecks: input.customChecks, allowWaiver: input.allowWaiver, updatedAt: now }
+  deps.db.insert(gateRules).values({ projectId, ...v }).onConflictDoUpdate({ target: gateRules.projectId, set: v }).run()
   // 规则变化后重算所有进行中需求的门禁
   const active = deps.db.select({ id: requirements.id, s: requirements.status }).from(requirements).where(eq(requirements.projectId, projectId)).all()
   for (const r of active) if (['drafting', 'discussing', 'ready'].includes(r.s)) deps.bus.publishAll(recomputeGate(deps, r.id))
@@ -50,7 +64,7 @@ export function saveGateRules(deps: Deps, projectId: string, input: { matrix: Ga
 
 /* ---------- 智能体管理 ---------- */
 
-const ROLE_KEYS = ['pm', 'dev', 'test', 'custom'] as const
+const ROLE_KEYS = ['pm', 'dev', 'test', 'design', 'custom'] as const
 export function createAgent(deps: Deps, projectId: string, input: Partial<AgentConfigDTO> & { name: string; roleKey: (typeof ROLE_KEYS)[number] }) {
   const aid = id()
   deps.db

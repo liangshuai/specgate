@@ -10,6 +10,8 @@ export interface RunContext {
   reqId: string
   runId: string
   proposalIds: string[]
+  skills?: { name: string; description: string; content: string }[]
+  repoIds?: string[]
 }
 
 const text = (t: string) => ({ content: [{ type: 'text' as const, text: t }], details: {} })
@@ -129,5 +131,72 @@ export function submitSplitTool(host: AgentHost, runId: string): AgentTool {
 }
 
 export function toolsFor(ctx: RunContext): AgentTool[] {
-  return [readArtifactsTool(ctx), readMessagesTool(ctx), searchKbTool(ctx), readKbDocTool(ctx), proposeChangeTool(ctx)]
+  return [readArtifactsTool(ctx), readMessagesTool(ctx), searchKbTool(ctx), readKbDocTool(ctx), proposeChangeTool(ctx), ...codeTools(ctx), ...(ctx.skills?.length ? [useSkillTool(ctx.skills)] : [])]
+}
+
+export function useSkillTool(skills: { name: string; content: string }[]): AgentTool {
+  return {
+    name: 'use_skill',
+    label: '加载技能',
+    description: '加载一个已挂载技能的完整指令。任务与技能描述相关时先调用，再按指令执行。',
+    parameters: Type.Object({ name: Type.String({ description: '技能名称' }) }),
+    execute: async (_id, p) => {
+      const s = skills.find((x) => x.name === (p as { name: string }).name)
+      return text(s ? s.content : `没有名为「${(p as { name: string }).name}」的技能，可用：${skills.map((x) => x.name).join('、')}`)
+    },
+  }
+}
+
+export function codeTools(ctx: RunContext): AgentTool[] {
+  return [
+    {
+      name: 'search_code',
+      label: '检索代码',
+      description: '在项目代码库中全文检索（关键词至少 2 个字符），返回仓库、文件路径和片段。默认只查需求关联的代码库，all=true 查全部。',
+      parameters: Type.Object({ query: Type.String(), all: Type.Optional(Type.Boolean()) }),
+      execute: async (_id, p) => {
+        const q = p as { query: string; all?: boolean }
+        const hits = await ctx.host.searchCode(ctx.projectId, q.query, q.all ? [] : (ctx.repoIds ?? []))
+        return text(hits.length ? hits.map((h) => `[${h.repoId}] ${h.repo}/${h.path}\n  ${h.snippet}`).join('\n') : '没有找到匹配的代码')
+      },
+    },
+    {
+      name: 'list_code_files',
+      label: '列出代码文件',
+      description: '列出代码库中某个目录前缀下的文件路径（最多 200 个）。',
+      parameters: Type.Object({ repoId: Type.String(), prefix: Type.Optional(Type.String()) }),
+      execute: async (_id, p) => {
+        const q = p as { repoId: string; prefix?: string }
+        return text((await ctx.host.listCodeFiles(ctx.projectId, q.repoId, q.prefix ?? '')).join('\n') || '（空）')
+      },
+    },
+    {
+      name: 'read_code',
+      label: '读取代码',
+      description: '读取代码库中的文件内容（最多 8000 字符，offset 分段）。',
+      parameters: Type.Object({ repoId: Type.String(), path: Type.String(), offset: Type.Optional(Type.Number({ minimum: 0 })) }),
+      execute: async (_id, p) => {
+        const q = p as { repoId: string; path: string; offset?: number }
+        const c = await ctx.host.readCode(ctx.projectId, q.repoId, q.path)
+        return text(c.slice(q.offset ?? 0, (q.offset ?? 0) + 8000))
+      },
+    },
+    {
+      name: 'search_specs',
+      label: '检索历史规约',
+      description: '检索本项目其他需求的规约（标题或正文包含关键词），用于参考相似需求的规则、方案与验收标准。',
+      parameters: Type.Object({ query: Type.String() }),
+      execute: async (_id, p) => {
+        const hits = await ctx.host.searchSpecs(ctx.projectId, (p as { query: string }).query)
+        return text(hits.length ? hits.map((h) => `REQ-${h.number} ${h.title}（${h.statusLabel}）：${h.snippet}`).join('\n') : '没有找到相关的历史规约')
+      },
+    },
+    {
+      name: 'read_spec',
+      label: '读取历史规约',
+      description: '读取某个需求最新版本的规约全文（Markdown）。',
+      parameters: Type.Object({ number: Type.Number({ description: '需求编号，例如 12 表示 REQ-12' }) }),
+      execute: async (_id, p) => text((await ctx.host.readSpec(ctx.projectId, (p as { number: number }).number)).slice(0, 12000)),
+    },
+  ]
 }
