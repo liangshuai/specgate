@@ -43,9 +43,15 @@ class Realtime {
       const m = JSON.parse(String(ev.data)) as ServerMsg
       if (m.op === 'event') this.handlers.forEach((h) => h(m.event))
     }
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       window.clearInterval(this.pingTimer)
       this.status = 'closed'
+      // 会话被注销（其他设备上「注销此设备」/ 改密码）
+      if (ev.code === 4401) {
+        this.started = false
+        window.dispatchEvent(new Event('sg:unauthorized'))
+        return
+      }
       if (!this.started) return
       setTimeout(() => this.connect(), wasOpen ? 500 : this.backoff)
       this.backoff = Math.min(this.backoff * 2, 15_000)

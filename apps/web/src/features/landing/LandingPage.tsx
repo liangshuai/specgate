@@ -10,7 +10,7 @@ import './landing.css'
  */
 export function LandingPage() {
   const authed = Boolean(useSession().data?.user)
-  const cta = authed ? '/app' : '/login'
+  const cta = authed ? "/app" : "/register"
   const [scrolled, setScrolled] = useState(false)
   return (
     <div className="lp h-full overflow-y-auto" onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 8)}>

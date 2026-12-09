@@ -1,10 +1,16 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { MessageDTO, ProjectDTO, UserDTO } from '@specgate/shared'
+import type { AuthConfigDTO, MessageDTO, ProjectDTO, SessionDTO } from '@specgate/shared'
 import { api } from './api'
 import type { InboxItem, PoolData, ProjectBundle, ReqDetail } from './types'
 
-export const useSession = () => useQuery({ queryKey: ['session'], queryFn: () => api<{ user: UserDTO | null }>('/api/auth/session'), staleTime: Infinity })
-export const useProjects = () => useQuery({ queryKey: ['projects'], queryFn: () => api<{ projects: ProjectDTO[]; inbox: number }>('/api/projects') })
+export const useSession = () => useQuery({ queryKey: ['session'], queryFn: () => api<SessionDTO>('/api/auth/session'), staleTime: Infinity })
+export const useAuthConfig = () => useQuery({ queryKey: ['auth-config'], queryFn: () => api<AuthConfigDTO>('/api/auth/config'), staleTime: Infinity })
+export type ProjectRow = ProjectDTO & { visibility: 'org' | 'private'; archivedAt: number | null; role: string; perm: 'admin' | 'member' | 'readonly'; implicit: boolean }
+export const useProjects = () => useQuery({ queryKey: ['projects'], queryFn: () => api<{ projects: ProjectRow[]; joinable: (ProjectDTO & { visibility: 'org' })[]; orgId: string | null; inbox: number }>('/api/projects') })
+export const useCurrentOrg = () => {
+  const s = useSession().data
+  return s?.orgs.find((o) => o.id === s.currentOrgId) ?? null
+}
 export const useProject = (pid: string) => useQuery({ queryKey: ['project', pid], queryFn: () => api<ProjectBundle>(`/api/projects/${pid}`) })
 export const usePool = (pid: string) => useQuery({ queryKey: ['pool', pid], queryFn: () => api<PoolData>(`/api/projects/${pid}/pool`) })
 export const useReq = (pid: string, num: number) => useQuery({ queryKey: ['req', pid, num], queryFn: () => api<ReqDetail>(`/api/projects/${pid}/reqs/${num}`) })

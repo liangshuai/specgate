@@ -41,6 +41,10 @@ function Basic({ pid, admin }: { pid: string; admin: boolean }) {
   const qc = useQueryClient()
   useEffect(() => setF({ name: p.name, description: p.description, color: p.color, abbr: p.abbr }), [p.name, p.description, p.color, p.abbr])
   const dirty = f.name !== p.name || f.description !== p.description || f.color !== p.color || f.abbr !== p.abbr
+  const setVisibility = async (visibility: 'org' | 'private') => {
+    await api(`/api/projects/${pid}/visibility`, { visibility }, 'PATCH')
+    await qc.invalidateQueries({ queryKey: ['project', pid] })
+  }
   const save = async () => {
     await api(`/api/projects/${pid}/settings`, f, 'PATCH')
     await Promise.all([qc.invalidateQueries({ queryKey: ['project', pid] }), qc.invalidateQueries({ queryKey: ['projects'] })])
@@ -57,6 +61,15 @@ function Basic({ pid, admin }: { pid: string; admin: boolean }) {
       <Field label="颜色">
         <div className="flex gap-2">
           {COLORS.map((c) => <button key={c} disabled={!admin} type="button" onClick={() => setF({ ...f, color: c })} className={cn('size-6 rounded-[7px] ring-offset-2 ring-offset-panel', c === f.color && 'ring-2 ring-tx')} style={{ background: c }} />)}
+        </div>
+      </Field>
+      <Field label="可见性">
+        <div className="grid grid-cols-2 gap-2">
+          {([['org', '组织内公开', '组织成员可在项目列表中看到并自行加入'], ['private', '私有', '仅受邀成员可见；组织管理员始终可进入']] as const).map(([k, t, d]) => (
+            <button key={k} type="button" disabled={!admin} onClick={() => setVisibility(k)} className={cn('rounded-[9px] border px-3 py-2 text-left disabled:cursor-default', p.visibility === k ? 'border-brand bg-brandbg/50' : 'border-line hover:border-tx3')}>
+              <div className="text-[12.5px] font-medium">{t}</div><div className="text-[11.5px] text-tx3">{d}</div>
+            </button>
+          ))}
         </div>
       </Field>
       {admin && <div className="flex items-center gap-2"><Button variant="primary" disabled={!dirty || !f.name.trim()} onClick={save}>保存</Button>{saved && <span className="text-[12px] text-ok">已保存</span>}</div>}

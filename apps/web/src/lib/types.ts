@@ -1,8 +1,8 @@
 import type { AgentConfigDTO, ChannelDTO, FeatureDTO, IterationDTO, MemberDTO, MessageDTO, ProjectDTO, ProposalDTO, RequirementDTO, SignoffKey, UserDTO } from '@specgate/shared'
 
 export interface ProjectBundle {
-  project: ProjectDTO
-  me: { projectId: string; userId: string; role: string; perm: 'admin' | 'member' | 'readonly'; signoff: SignoffKey | null }
+  project: ProjectDTO & { visibility: 'org' | 'private'; orgId: string | null }
+  me: { projectId: string; userId: string; role: string; perm: 'admin' | 'member' | 'readonly'; signoff: SignoffKey | null; implicit?: boolean }
   members: MemberDTO[]
   agents: AgentConfigDTO[]
   models: string[]

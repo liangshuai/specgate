@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button, Field, Input, Spinner } from '@specgate/ui'
-import { api } from '../../lib/api'
+import { api, ApiError } from '../../lib/api'
 import { ROLE_LABEL } from '../common/Page'
 
 export function InvitePage() {
@@ -23,7 +23,9 @@ export function InvitePage() {
       qc.clear()
       nav(`/p/${r.projectId}/pool`, { replace: true })
     } catch (e) {
-      setErr((e as Error).message)
+      const ae = e as ApiError
+      if (ae.details?.reason === 'login_required') return nav(`/login?email=${encodeURIComponent(String(ae.details.email))}&next=${encodeURIComponent(`/invite/${token}`)}`)
+      setErr(ae.message)
     } finally {
       setBusy(false)
     }
@@ -41,7 +43,7 @@ export function InvitePage() {
             {info.data.needsPassword && (
               <>
                 <Field label="姓名" required><Input value={name} onChange={(e) => setName(e.target.value)} autoFocus /></Field>
-                <Field label="设置密码" hint="至少 8 位"><Input type="password" value={pw} onChange={(e) => setPw(e.target.value)} /></Field>
+                <Field label="设置密码" hint="至少 8 位，包含字母和数字"><Input type="password" value={pw} onChange={(e) => setPw(e.target.value)} /></Field>
               </>
             )}
             {err && <div className="text-[12.5px] text-err">{err}</div>}

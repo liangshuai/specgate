@@ -81,7 +81,7 @@ export function authRoutes(deps: Deps) {
   })
 
   r.post('/login', async (c) => {
-    const body = PasswordLoginZ.extend({ next: z.string().optional() }).parse(await c.req.json())
+    const body = PasswordLoginZ.extend({ next: z.string().nullish() }).parse(await c.req.json())
     const { user, method } = passwordLogin(deps, body.email, body.password, reqMeta(c))
     if (needsMfa(user)) return c.json({ mfa: { challenge: issueMfaChallenge(deps, user, method, safeNext(body.next)) } })
     establish(c, user, method)

@@ -4,7 +4,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createBrowserRouter, Navigate, RouterProvider } from 'react-router'
 import './index.css'
 import { applyTheme, useUI } from './stores/ui'
-import { LoginPage } from './features/auth/LoginPage'
+import { LoginPage, MfaPage } from './features/auth/LoginPage'
+import { ForgotPage, JoinOrgPage, OnboardingPage, RegisterPage, ResetPage, SignupCompletePage, VerifyEmailPage } from './features/auth/AccountFlows'
+import { OrgSettingsPage } from './features/org/OrgSettings'
 import { HomeRedirect, Shell } from './features/shell/Shell'
 import { PoolPage } from './features/pool/PoolPage'
 import { SpacePage } from './features/space/SpacePage'
@@ -29,10 +31,21 @@ const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, ref
 
 const router = createBrowserRouter([
   { path: '/login', element: <LoginPage /> },
+  { path: '/login/mfa', element: <MfaPage /> },
+  { path: '/register', element: <RegisterPage /> },
+  { path: '/forgot', element: <ForgotPage /> },
+  { path: '/reset-password', element: <ResetPage /> },
+  { path: '/verify-email', element: <VerifyEmailPage /> },
+  { path: '/signup/complete', element: <SignupCompletePage /> },
+  { path: '/onboarding', element: <OnboardingPage /> },
   { path: '/invite/:token', element: <InvitePage /> },
+  { path: '/join/:token', element: <JoinOrgPage /> },
   { path: '/', element: <LandingPage /> },
   { path: '/app', element: <HomeRedirect /> },
-  { path: '/settings', element: <AccountPage /> },
+  { path: '/settings', element: <Navigate to="/settings/profile" replace /> },
+  { path: '/settings/:tab', element: <AccountPage /> },
+  { path: '/org/:oid', element: <Navigate to="general" replace /> },
+  { path: '/org/:oid/:tab', element: <OrgSettingsPage /> },
   {
     path: '/p/:pid',
     element: <Shell />,
