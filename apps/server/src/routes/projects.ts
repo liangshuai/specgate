@@ -1,11 +1,14 @@
 import { Hono } from 'hono'
-import { agents, and, eq, features, projectMembers, projects, requirements, isNull, isNotNull, asc } from '@specgate/db'
-import { CreateFeatureZ, CreateProjectZ, CreateReqZ } from '@specgate/shared'
+import { agents, and, eq, features, projectMembers, projects, requirements, asc } from '@specgate/db'
+import { z } from 'zod'
+import { CreateFeatureZ, CreateProjectZ, CreateReqZ, DomainError } from '@specgate/shared'
 import { listModelIds } from '@specgate/agent'
 import type { Deps } from '../deps.js'
 import type { AppEnv } from '../context.js'
 import { projectMember, requirePerm } from '../middleware.js'
-import { listMembers, toAgent, toProject, toReq } from '../services/core.js'
+import { getMember, listMembers, toAgent, toProject, toReq } from '../services/core.js'
+import { currentOrgId, isOrgAdmin, orgMembership, orgProjects, requireOrgRole } from '../services/orgs.js'
+import { audit, reqMeta } from '../auth/audit.js'
 import { createProject } from '../services/project.js'
 import { createFeature, createRequirement, startDiscussion } from '../services/requirement.js'
 import { inboxCount } from '../services/inbox.js'
@@ -15,25 +18,48 @@ import { listChannels, listIterations } from '../services/workspace.js'
 export function projectRoutes(deps: Deps) {
   const r = new Hono<AppEnv>()
 
+  /** 当前组织下：我参与的项目（组织管理员可见全部）+ 可加入的组织公开项目 */
   r.get('/', (c) => {
-    const rows = deps.db
-      .select({ p: projects, m: projectMembers })
-      .from(projectMembers)
-      .innerJoin(projects, eq(projects.id, projectMembers.projectId))
-      .where(and(eq(projectMembers.userId, c.get('user').id), c.req.query('archived') ? isNotNull(projects.archivedAt) : isNull(projects.archivedAt)))
-      .orderBy(asc(projects.createdAt))
-      .all()
-    return c.json({ projects: rows.map((x) => ({ ...toProject(x.p), archivedAt: x.p.archivedAt, role: x.m.role, perm: x.m.perm })), inbox: inboxCount(deps, c.get('user').id) })
+    const u = c.get('user')
+    const orgId = currentOrgId(deps, u)
+    if (!orgId) return c.json({ projects: [], joinable: [], orgId: null, inbox: inboxCount(deps, u.id) })
+    const { mine, joinable } = orgProjects(deps, orgId, u.id, Boolean(c.req.query('archived')))
+    return c.json({
+      orgId,
+      projects: mine.sort((a, b) => a.p.createdAt - b.p.createdAt).map((x) => ({ ...toProject(x.p), visibility: x.p.visibility, archivedAt: x.p.archivedAt, role: x.m?.role ?? 'product', perm: x.m?.perm ?? 'admin', implicit: !x.m })),
+      joinable: joinable.map((p) => ({ ...toProject(p), visibility: p.visibility })),
+      inbox: inboxCount(deps, u.id),
+    })
   })
 
   r.post('/', async (c) => {
-    const body = CreateProjectZ.parse(await c.req.json())
-    return c.json({ project: createProject(deps, c.get('user').id, body) }, 201)
+    const body = CreateProjectZ.extend({ visibility: z.enum(['org', 'private']).optional() }).parse(await c.req.json())
+    const u = c.get('user')
+    const orgId = currentOrgId(deps, u)
+    if (!orgId) throw new DomainError('VALIDATION', '请先创建或加入一个组织')
+    const { org, member } = requireOrgRole(deps, orgId, u.id, 'member')
+    if (!isOrgAdmin(member.role) && !org.membersCanCreateProjects) throw new DomainError('FORBIDDEN', '组织设置为仅管理员可创建项目')
+    const project = createProject(deps, u.id, { ...body, orgId, visibility: body.visibility ?? org.defaultProjectVisibility })
+    audit(deps, { action: 'project.created', actorId: u.id, orgId, projectId: project.id, target: project.id, targetName: project.name, meta: reqMeta(c) })
+    return c.json({ project }, 201)
+  })
+
+  /** 加入组织公开项目（访客不可） */
+  r.post('/:pid/join', (c) => {
+    const u = c.get('user')
+    const p = deps.db.select().from(projects).where(eq(projects.id, c.req.param('pid'))).get()
+    const om = p?.orgId ? orgMembership(deps, p.orgId, u.id) : undefined
+    if (!p || !om || om.suspendedAt || p.archivedAt) throw new DomainError('NOT_FOUND', '项目不存在')
+    if (p.visibility !== 'org' || om.role === 'guest') throw new DomainError('FORBIDDEN', '这是私有项目，请联系项目管理员邀请')
+    const exists = deps.db.select().from(projectMembers).where(and(eq(projectMembers.projectId, p.id), eq(projectMembers.userId, u.id))).get()
+    if (!exists) deps.db.insert(projectMembers).values({ projectId: p.id, userId: u.id, role: 'dev', perm: 'member', signoff: null, joinedAt: deps.clock() }).run()
+    audit(deps, { action: 'project.joined', actorId: u.id, orgId: p.orgId, projectId: p.id, target: u.id, targetName: u.name, data: { via: 'self' }, meta: reqMeta(c) })
+    return c.json({ ok: true })
   })
 
   r.post('/:pid/unarchive', (c) => {
     const pid = c.req.param('pid')
-    const m = deps.db.select().from(projectMembers).where(and(eq(projectMembers.projectId, pid), eq(projectMembers.userId, c.get('user').id))).get()
+    const m = getMember(deps.db, pid, c.get('user').id)
     if (m?.perm !== 'admin') return c.json({ error: { code: 'FORBIDDEN', message: '只有管理员可以恢复项目' } }, 403)
     deps.db.update(projects).set({ archivedAt: null }).where(eq(projects.id, pid)).run()
     return c.json({ ok: true })
@@ -46,7 +72,7 @@ export function projectRoutes(deps: Deps) {
     const pid = c.req.param('pid')
     const p = deps.db.select().from(projects).where(eq(projects.id, pid)).get()!
     return c.json({
-      project: toProject(p),
+      project: { ...toProject(p), visibility: p.visibility, orgId: p.orgId },
       me: c.get('member'),
       members: listMembers(deps.db, pid),
       agents: deps.db.select().from(agents).where(eq(agents.projectId, pid)).all().map(toAgent),
@@ -55,6 +81,16 @@ export function projectRoutes(deps: Deps) {
       channels: listChannels(deps, pid),
       iterations: listIterations(deps, pid),
     })
+  })
+
+  r.patch('/:pid/visibility', async (c) => {
+    requirePerm(c, 'project.admin')
+    const { visibility } = z.object({ visibility: z.enum(['org', 'private']) }).parse(await c.req.json())
+    const pid = c.req.param('pid')
+    deps.db.update(projects).set({ visibility }).where(eq(projects.id, pid)).run()
+    const orgId = deps.db.select({ o: projects.orgId }).from(projects).where(eq(projects.id, pid)).get()?.o ?? null
+    audit(deps, { action: 'project.visibility_changed', actorId: c.get('user').id, orgId, projectId: pid, target: pid, data: { visibility }, meta: reqMeta(c) })
+    return c.json({ visibility })
   })
 
   r.get('/:pid/pool', (c) => {

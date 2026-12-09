@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { NotificationDTO } from './account.js'
 import type { AgentRunDTO, GateStateDTO, MessageDTO, ProposalDTO, RequirementDTO } from './types.js'
 
 export type Topic = `project:${string}` | `req:${string}` | `channel:${string}` | `user:${string}`
@@ -18,6 +19,9 @@ export type DomainEvent =
   | { type: 'gate.updated'; topic: Topic; reqId: string; gate: GateStateDTO }
   | { type: 'req.updated'; topic: Topic; req: RequirementDTO }
   | { type: 'inbox.changed'; topic: Topic; count: number }
+  | { type: 'notification.created'; topic: Topic; notification: NotificationDTO; unread: number }
+  | { type: 'notifications.changed'; topic: Topic; unread: number }
+  | { type: 'session.revoked'; topic: Topic; sessionIds: string[] }
   | { type: 'presence'; topic: Topic; users: string[] }
 
 /** 客户端 → 服务端 */

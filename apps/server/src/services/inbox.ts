@@ -1,7 +1,8 @@
-import { and, count, eq, inboxItems, isNull, projectMembers } from '@specgate/db'
+import { and, count, eq, inboxItems, isNull, projectMembers, projects, requirements } from '@specgate/db'
 import type { DomainEvent, SignoffKey } from '@specgate/shared'
 import type { Deps } from '../deps.js'
 import { id } from './core.js'
+import { notify } from './notify.js'
 
 export function inboxCount(deps: Deps, userId: string): number {
   return deps.db.select({ n: count() }).from(inboxItems).where(and(eq(inboxItems.userId, userId), isNull(inboxItems.doneAt))).get()?.n ?? 0
@@ -12,7 +13,12 @@ export function addInbox(
   items: { projectId: string; userId: string; type: 'proposal' | 'signoff' | 'mention' | 'acceptance' | 'question'; title: string; body?: string; reqId?: string | null; refId?: string | null }[],
 ): DomainEvent[] {
   const now = deps.clock()
-  for (const it of items) deps.db.insert(inboxItems).values({ id: id(), body: '', reqId: null, refId: null, ...it, createdAt: now }).run()
+  for (const it of items) {
+    deps.db.insert(inboxItems).values({ id: id(), body: '', reqId: null, refId: null, ...it, createdAt: now }).run()
+    const num = it.reqId ? deps.db.select({ n: requirements.number }).from(requirements).where(eq(requirements.id, it.reqId)).get()?.n : undefined
+    const orgId = deps.db.select({ o: projects.orgId }).from(projects).where(eq(projects.id, it.projectId)).get()?.o ?? null
+    notify(deps, [it.userId], { type: it.type, title: it.title, body: it.body ?? '', link: num ? `/p/${it.projectId}/r/${num}` : `/p/${it.projectId}/inbox`, projectId: it.projectId, orgId })
+  }
   return [...new Set(items.map((i) => i.userId))].map((u) => ({ type: 'inbox.changed', topic: `user:${u}`, count: inboxCount(deps, u) }) as DomainEvent)
 }
 

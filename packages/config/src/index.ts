@@ -51,6 +51,43 @@ export const baseEnvSchema = z.object({
   IMPL_WEBHOOK_URL: z.string().optional(),
   IMPL_CALLBACK_TOKEN: z.string().default('dev-impl-callback-token'),
   PUBLIC_URL: z.string().default('http://localhost:5173'),
+
+  /* 账号与安全 */
+  APP_SECRET: z.string().min(16).default('dev-app-secret-please-change-32b'),
+  SESSION_TTL_DAYS: z.coerce.number().int().min(1).default(30),
+  ALLOW_SIGNUP: bool.default(true),
+  REQUIRE_EMAIL_VERIFICATION: bool.default(true),
+  /** 开发环境：显示「模拟登录」提供方，并在 /dev/mail 查看发出的邮件 */
+  AUTH_DEV_TOOLS: bool.default(false),
+  /** 允许测试中跳过域名 DNS 校验 */
+  DOMAIN_VERIFY_BYPASS: bool.default(false),
+
+  /* 邮件 */
+  SMTP_URL: z.string().optional(),
+  MAIL_FROM: z.string().default('SpecGate <no-reply@specgate.local>'),
+
+  /* 第三方登录：配置了 ID 与密钥的提供方才会显示 */
+  GITHUB_CLIENT_ID: z.string().optional(),
+  GITHUB_CLIENT_SECRET: z.string().optional(),
+  GITLAB_URL: z.string().default('https://gitlab.com'),
+  GITLAB_CLIENT_ID: z.string().optional(),
+  GITLAB_CLIENT_SECRET: z.string().optional(),
+  GOOGLE_CLIENT_ID: z.string().optional(),
+  GOOGLE_CLIENT_SECRET: z.string().optional(),
+  MICROSOFT_TENANT: z.string().default('common'),
+  MICROSOFT_CLIENT_ID: z.string().optional(),
+  MICROSOFT_CLIENT_SECRET: z.string().optional(),
+  OIDC_NAME: z.string().default('企业 SSO'),
+  OIDC_ISSUER: z.string().optional(),
+  OIDC_CLIENT_ID: z.string().optional(),
+  OIDC_CLIENT_SECRET: z.string().optional(),
+  FEISHU_APP_ID: z.string().optional(),
+  FEISHU_APP_SECRET: z.string().optional(),
+  DINGTALK_CLIENT_ID: z.string().optional(),
+  DINGTALK_CLIENT_SECRET: z.string().optional(),
+  WECOM_CORP_ID: z.string().optional(),
+  WECOM_AGENT_ID: z.string().optional(),
+  WECOM_SECRET: z.string().optional(),
 })
 
 export type Env = z.infer<typeof baseEnvSchema>

@@ -4,6 +4,7 @@ import { Bus } from '../realtime/bus.js'
 import { consoleLogger, type Deps } from '../deps.js'
 import { httpCollabClient } from '../collab-client.js'
 import { createProject } from '../services/project.js'
+import { addOrgMember, createOrg } from '../services/orgs.js'
 import { createFeature, createRequirement } from '../services/requirement.js'
 import { createChannel, saveIteration, saveSkill } from '../services/workspace.js'
 import { addKbText } from '../services/kb.js'
@@ -27,9 +28,11 @@ const people = [
   { id: 'u_wh', email: 'wuhao@example.com', name: '吴昊', initials: '吴昊', role: 'test' as const, perm: 'member' as const, signoff: 'ac' as const },
   { id: 'u_lx', email: 'linxia@example.com', name: '林夏', initials: '林夏', role: 'design' as const, perm: 'member' as const, signoff: 'design' as const },
 ]
-for (const p of people) db.insert(users).values({ id: p.id, email: p.email, name: p.name, initials: p.initials, passwordHash: hashPassword(PASSWORD), createdAt: Date.now() }).run()
+for (const p of people) db.insert(users).values({ id: p.id, email: p.email, name: p.name, initials: p.initials, passwordHash: hashPassword(PASSWORD), emailVerifiedAt: Date.now(), createdAt: Date.now() }).run()
 
-const proj = createProject(deps, 'u_hq', { name: 'ai-interview', description: 'AI 面试', color: '#1F2329', abbr: 'AI', withDefaultAgents: true })
+const org = createOrg(deps, 'u_hq', { name: '示例科技', slug: 'example' })
+for (const p of people) if (p.id !== 'u_hq') addOrgMember(deps, org.id, p.id, p.id === 'u_yj' ? 'admin' : 'member', 'invite', 'u_hq')
+const proj = createProject(deps, 'u_hq', { name: 'ai-interview', description: 'AI 面试', color: '#1F2329', abbr: 'AI', withDefaultAgents: true, orgId: org.id })
 for (const p of people.slice(1)) db.insert(projectMembers).values({ projectId: proj.id, userId: p.id, role: p.role, perm: p.perm, signoff: p.signoff, joinedAt: Date.now() }).run()
 
 const it1 = saveIteration(deps, proj.id, { name: 'v1.0', goal: '简历初筛与 AI 一面上线', startDate: '2026-11-16', endDate: '2026-12-11', status: 'active' })

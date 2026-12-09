@@ -154,12 +154,20 @@ export function listMembers(db: DB, projectId: string): MemberDTO[] {
     .map(({ m, u }) => ({ userId: u.id, name: u.name, initials: u.initials, email: u.email, role: m.role, perm: m.perm, signoff: m.signoff }))
 }
 
-export function getMember(db: DB, projectId: string, userId: string) {
-  return db
+/** 项目成员；组织管理员即使未加入也隐式拥有管理员权限（implicit=true） */
+export function getMember(db: DB, projectId: string, userId: string): (typeof projectMembers.$inferSelect & { implicit?: boolean }) | undefined {
+  const m = db
     .select()
     .from(projectMembers)
     .where(and(eq(projectMembers.projectId, projectId), eq(projectMembers.userId, userId)))
     .get()
+  if (m) return m
+  const row = db.$client
+    .prepare(`SELECT om.role, om.joined_at FROM projects p JOIN org_members om ON om.org_id = p.org_id JOIN organizations o ON o.id = p.org_id
+              WHERE p.id = ? AND om.user_id = ? AND om.suspended_at IS NULL AND o.deleted_at IS NULL`)
+    .get(projectId, userId) as { role: string; joined_at: number } | undefined
+  if (!row || (row.role !== 'owner' && row.role !== 'admin')) return undefined
+  return { projectId, userId, role: 'product', perm: 'admin', signoff: null, joinedAt: row.joined_at, implicit: true }
 }
 
 export function mustReq(db: DB, reqId: string) {

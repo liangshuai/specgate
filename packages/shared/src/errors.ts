@@ -10,6 +10,7 @@ export const ERROR_CODES = [
   'COLLAB_UNAVAILABLE',
   'LLM_ERROR',
   'CONFLICT',
+  'RATE_LIMITED',
 ] as const
 export type ErrorCode = (typeof ERROR_CODES)[number]
 
@@ -30,6 +31,7 @@ export const ERROR_STATUS: Record<ErrorCode, number> = {
   NOT_FOUND: 404,
   VALIDATION: 400,
   CONFLICT: 409,
+  RATE_LIMITED: 429,
   INVALID_TRANSITION: 409,
   GATE_NOT_PASSED: 409,
   PROPOSAL_CONFLICT: 409,

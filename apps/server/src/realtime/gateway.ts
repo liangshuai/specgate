@@ -3,13 +3,14 @@ import { WebSocketServer, type WebSocket } from 'ws'
 import { ClientMsgZ, type DomainEvent, type ServerMsg } from '@specgate/shared'
 import { eq, requirements } from '@specgate/db'
 import type { Deps } from '../deps.js'
-import { userFromToken } from '../middleware.js'
+import { userFromCookie } from '../middleware.js'
 import { getMember } from '../services/core.js'
 import { SESSION_COOKIE } from '../context.js'
 
 interface Conn {
   ws: WebSocket
   userId: string
+  sessionId: string
   topics: Set<string>
   alive: boolean
 }
@@ -49,7 +50,12 @@ export function attachGateway(server: Server, deps: Deps) {
   const fanout = (e: DomainEvent) => {
     for (const c of byTopic.get(e.topic) ?? []) send(c, { op: 'event', event: e })
   }
+  const live = new Set<Conn>()
   deps.bus.subscribe((e) => {
+    // 会话被注销：立即断开该会话的实时连接
+    if (e.type === 'session.revoked') {
+      for (const c of live) if (e.sessionIds.includes(c.sessionId)) c.ws.close(4401, 'session revoked')
+    }
     if (e.type === 'agent.delta') {
       const p = pendingDelta.get(e.messageId)
       if (p) p.e = { ...p.e, delta: p.e.delta + e.delta }
@@ -79,13 +85,15 @@ export function attachGateway(server: Server, deps: Deps) {
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url ?? '/', 'http://x')
     if (url.pathname !== '/ws') return
-    const user = userFromToken(deps, cookieValue(req, SESSION_COOKIE))
-    if (!user) {
+    const s = userFromCookie(deps, cookieValue(req, SESSION_COOKIE))
+    const user = s?.user
+    if (!s || !user) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n')
       return socket.destroy()
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const conn: Conn = { ws, userId: user.id, topics: new Set(), alive: true }
+      const conn: Conn = { ws, userId: user.id, sessionId: s.sessionId, topics: new Set(), alive: true }
+      live.add(conn)
       ws.on('pong', () => (conn.alive = true))
       ws.on('message', (data) => {
         let msg
@@ -111,6 +119,7 @@ export function attachGateway(server: Server, deps: Deps) {
         }
       })
       ws.on('close', () => {
+        live.delete(conn)
         for (const t of conn.topics) byTopic.get(t)?.delete(conn)
       })
     })

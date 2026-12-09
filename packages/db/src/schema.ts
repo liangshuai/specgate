@@ -9,12 +9,232 @@ export const users = sqliteTable('users', {
   email: text('email').notNull().unique(),
   name: text('name').notNull(),
   initials: text('initials').notNull(),
-  passwordHash: text('password_hash').notNull(),
+  /** 只通过第三方登录的账号为空字符串（没有密码） */
+  passwordHash: text('password_hash').notNull().default(''),
+  avatarUrl: text('avatar_url'),
+  emailVerifiedAt: integer('email_verified_at'),
+  status: text('status', { enum: ['active', 'disabled'] }).notNull().default('active'),
+  /** TOTP 密钥（AES-GCM 加密存储） */
+  totpSecret: text('totp_secret'),
+  totpEnabledAt: integer('totp_enabled_at'),
+  lastLoginAt: integer('last_login_at'),
+  lastOrgId: text('last_org_id'),
+  locale: text('locale').notNull().default('zh-CN'),
+  timezone: text('timezone').notNull().default('Asia/Shanghai'),
   createdAt: ts('created_at'),
+  updatedAt: integer('updated_at'),
+})
+
+/* ================= 账号与身份 ================= */
+
+/** 第三方身份：一个用户可以关联多个登录方式 */
+export const identities = sqliteTable(
+  'identities',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    provider: text('provider').notNull(),
+    subject: text('subject').notNull(),
+    email: text('email'),
+    name: text('name'),
+    avatarUrl: text('avatar_url'),
+    profile: text('profile', { mode: 'json' }).$type<Record<string, unknown>>(),
+    createdAt: ts('created_at'),
+    lastUsedAt: integer('last_used_at'),
+  },
+  (t) => [uniqueIndex('identity_provider_subject').on(t.provider, t.subject), index('identity_user').on(t.userId)],
+)
+
+/** 服务端会话：cookie 中只放会话 id 与随机密钥，数据库存哈希，可随时吊销 */
+export const sessions = sqliteTable(
+  'sessions',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    secretHash: text('secret_hash').notNull(),
+    method: text('method').notNull(),
+    userAgent: text('user_agent').notNull().default(''),
+    ip: text('ip').notNull().default(''),
+    createdAt: ts('created_at'),
+    lastSeenAt: ts('last_seen_at'),
+    expiresAt: ts('expires_at'),
+    revokedAt: integer('revoked_at'),
+  },
+  (t) => [index('session_user').on(t.userId)],
+)
+
+/** 一次性令牌：邮箱验证、找回密码、更换邮箱、两步验证挑战、第三方登录补全资料 */
+export const verificationTokens = sqliteTable(
+  'verification_tokens',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id'),
+    purpose: text('purpose', { enum: ['email_verify', 'password_reset', 'email_change', 'mfa_challenge', 'oauth_signup'] }).notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    data: text('data', { mode: 'json' }).$type<Record<string, unknown>>(),
+    attempts: integer('attempts').notNull().default(0),
+    expiresAt: ts('expires_at'),
+    usedAt: integer('used_at'),
+    createdAt: ts('created_at'),
+  },
+  (t) => [index('vt_user_purpose').on(t.userId, t.purpose)],
+)
+
+export const recoveryCodes = sqliteTable('recovery_codes', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  codeHash: text('code_hash').notNull(),
+  usedAt: integer('used_at'),
+})
+
+/** 个人访问令牌：用于 API / CLI，按权限范围授权 */
+export const apiTokens = sqliteTable(
+  'api_tokens',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    prefix: text('prefix').notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    scopes: text('scopes', { mode: 'json' }).$type<string[]>().notNull(),
+    expiresAt: integer('expires_at'),
+    lastUsedAt: integer('last_used_at'),
+    lastUsedIp: text('last_used_ip'),
+    revokedAt: integer('revoked_at'),
+    createdAt: ts('created_at'),
+  },
+  (t) => [index('token_user').on(t.userId)],
+)
+
+/* ================= 组织 ================= */
+
+export const organizations = sqliteTable('organizations', {
+  id: text('id').primaryKey(),
+  slug: text('slug').notNull().unique(),
+  name: text('name').notNull(),
+  logoColor: text('logo_color').notNull().default('#F05A23'),
+  description: text('description').notNull().default(''),
+  /** 成员默认能看到的项目：org=组织公开项目可见；private=仅项目成员 */
+  defaultProjectVisibility: text('default_project_visibility', { enum: ['org', 'private'] }).notNull().default('org'),
+  /** 是否允许成员创建项目 */
+  membersCanCreateProjects: integer('members_can_create_projects', { mode: 'boolean' }).notNull().default(true),
+  /** 是否强制两步验证 */
+  requireMfa: integer('require_mfa', { mode: 'boolean' }).notNull().default(false),
+  createdBy: text('created_by').notNull(),
+  createdAt: ts('created_at'),
+  deletedAt: integer('deleted_at'),
+})
+
+export const orgMembers = sqliteTable(
+  'org_members',
+  {
+    orgId: text('org_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    role: text('role', { enum: ['owner', 'admin', 'member', 'guest'] }).notNull(),
+    title: text('title').notNull().default(''),
+    joinedVia: text('joined_via', { enum: ['create', 'invite', 'domain', 'sso', 'migration'] }).notNull(),
+    joinedAt: ts('joined_at'),
+    suspendedAt: integer('suspended_at'),
+  },
+  (t) => [primaryKey({ columns: [t.orgId, t.userId] }), index('org_member_user').on(t.userId)],
+)
+
+export const orgInvites = sqliteTable(
+  'org_invites',
+  {
+    id: text('id').primaryKey(),
+    orgId: text('org_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    email: text('email').notNull(),
+    role: text('role', { enum: ['admin', 'member', 'guest'] }).notNull(),
+    /** 接受后自动加入的项目 */
+    projectIds: text('project_ids', { mode: 'json' }).$type<string[]>().notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    invitedBy: text('invited_by').notNull(),
+    expiresAt: ts('expires_at'),
+    acceptedAt: integer('accepted_at'),
+    revokedAt: integer('revoked_at'),
+    createdAt: ts('created_at'),
+  },
+  (t) => [index('org_invite_org').on(t.orgId)],
+)
+
+/** 组织认领的邮箱域名：DNS TXT 验证后，同域邮箱可自动加入或被要求走 SSO */
+export const orgDomains = sqliteTable('org_domains', {
+  id: text('id').primaryKey(),
+  orgId: text('org_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+  domain: text('domain').notNull().unique(),
+  verifyToken: text('verify_token').notNull(),
+  verifiedAt: integer('verified_at'),
+  autoJoin: integer('auto_join', { mode: 'boolean' }).notNull().default(false),
+  autoJoinRole: text('auto_join_role', { enum: ['member', 'guest'] }).notNull().default('member'),
+  createdAt: ts('created_at'),
+})
+
+/** 组织级单点登录（OIDC）；强制后同域账号只能走 SSO */
+export const orgSso = sqliteTable('org_sso', {
+  orgId: text('org_id').primaryKey().references(() => organizations.id, { onDelete: 'cascade' }),
+  protocol: text('protocol', { enum: ['oidc'] }).notNull().default('oidc'),
+  issuer: text('issuer').notNull(),
+  clientId: text('client_id').notNull(),
+  /** AES-GCM 加密 */
+  clientSecret: text('client_secret').notNull(),
+  scopes: text('scopes').notNull().default('openid email profile'),
+  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(false),
+  enforced: integer('enforced', { mode: 'boolean' }).notNull().default(false),
+  /** 首次 SSO 登录的用户自动加入组织 */
+  jitProvisioning: integer('jit_provisioning', { mode: 'boolean' }).notNull().default(true),
+  updatedAt: ts('updated_at'),
+})
+
+/* ================= 通知 ================= */
+
+export const notifications = sqliteTable(
+  'notifications',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    orgId: text('org_id'),
+    projectId: text('project_id'),
+    type: text('type').notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull().default(''),
+    link: text('link'),
+    actorId: text('actor_id'),
+    readAt: integer('read_at'),
+    emailedAt: integer('emailed_at'),
+    createdAt: ts('created_at'),
+  },
+  (t) => [index('notif_user_time').on(t.userId, t.createdAt)],
+)
+
+export const notificationPrefs = sqliteTable(
+  'notification_prefs',
+  {
+    userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    type: text('type').notNull(),
+    inApp: integer('in_app', { mode: 'boolean' }).notNull().default(true),
+    email: integer('email', { mode: 'boolean' }).notNull().default(false),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.type] })],
+)
+
+/** 发出的邮件（开发环境可在 /dev/mail 查看） */
+export const outbox = sqliteTable('outbox', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  to: text('to').notNull(),
+  subject: text('subject').notNull(),
+  text: text('text').notNull(),
+  html: text('html').notNull(),
+  status: text('status', { enum: ['pending', 'sent', 'failed', 'logged'] }).notNull(),
+  error: text('error'),
+  createdAt: ts('created_at'),
+  sentAt: integer('sent_at'),
 })
 
 export const projects = sqliteTable('projects', {
   id: text('id').primaryKey(),
+  orgId: text('org_id'),
+  visibility: text('visibility', { enum: ['org', 'private'] }).notNull().default('org'),
   name: text('name').notNull(),
   description: text('description').notNull().default(''),
   color: text('color').notNull().default('#1F2329'),
@@ -266,16 +486,24 @@ export const yjsSnapshots = sqliteTable('yjs_snapshots', {
   updatedAt: ts('updated_at'),
 })
 
-export const auditLog = sqliteTable('audit_log', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
-  projectId: text('project_id'),
-  actorKind: text('actor_kind').notNull(),
-  actorId: text('actor_id'),
-  action: text('action').notNull(),
-  target: text('target'),
-  data: text('data', { mode: 'json' }).$type<unknown>(),
-  createdAt: ts('created_at'),
-})
+export const auditLog = sqliteTable(
+  'audit_log',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    orgId: text('org_id'),
+    projectId: text('project_id'),
+    actorKind: text('actor_kind').notNull(),
+    actorId: text('actor_id'),
+    action: text('action').notNull(),
+    target: text('target'),
+    targetName: text('target_name'),
+    ip: text('ip'),
+    userAgent: text('user_agent'),
+    data: text('data', { mode: 'json' }).$type<unknown>(),
+    createdAt: ts('created_at'),
+  },
+  (t) => [index('audit_org_time').on(t.orgId, t.createdAt), index('audit_actor').on(t.actorId)],
+)
 
 export const invites = sqliteTable('invites', {
   id: text('id').primaryKey(),

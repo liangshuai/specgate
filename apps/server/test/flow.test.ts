@@ -17,6 +17,7 @@ import { Bus } from '../src/realtime/bus.js'
 import { attachGateway } from '../src/realtime/gateway.js'
 import { startAgentRuntime } from '../src/services/agentsvc.js'
 import { createProject } from '../src/services/project.js'
+import { addOrgMember, createOrg } from '../src/services/orgs.js'
 import type { Deps } from '../src/deps.js'
 import { setImplementationAdapter, simulatedAdapter } from '../src/services/delivery.js'
 import { gateStates, requirements, eq } from '@specgate/db'
@@ -64,9 +65,11 @@ beforeAll(async () => {
   base = `http://127.0.0.1:${serverPort}`
   closers.push(() => sched.stop(), () => gw.close(), () => server.close(), () => collab.close(), () => cs.close())
 
-  db.insert(users).values({ id: 'u1', email: 'hq@example.com', name: '黄晴', initials: '黄晴', passwordHash: hashPassword('pw'), createdAt: 1 }).run()
-  db.insert(users).values({ id: 'u2', email: 'wh@example.com', name: '吴昊', initials: '吴昊', passwordHash: hashPassword('pw'), createdAt: 1 }).run()
-  pid = createProject(deps, 'u1', { name: 'ai-interview', description: '', color: '#000', withDefaultAgents: true }).id
+  db.insert(users).values({ id: 'u1', email: 'hq@example.com', name: '黄晴', initials: '黄晴', passwordHash: hashPassword('pw'), emailVerifiedAt: 1, createdAt: 1 }).run()
+  db.insert(users).values({ id: 'u2', email: 'wh@example.com', name: '吴昊', initials: '吴昊', passwordHash: hashPassword('pw'), emailVerifiedAt: 1, createdAt: 1 }).run()
+  const org = createOrg(deps, 'u1', { name: 'Acme', slug: 'acme' })
+  addOrgMember(deps, org.id, 'u2', 'member', 'invite', 'u1')
+  pid = createProject(deps, 'u1', { name: 'ai-interview', description: '', color: '#000', withDefaultAgents: true, orgId: org.id }).id
   db.insert(projectMembers).values({ projectId: pid, userId: 'u2', role: 'test', perm: 'member', signoff: 'ac', joinedAt: 1 }).run()
 })
 afterAll(() => closers.forEach((f) => f()))
